@@ -10,14 +10,19 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      - name: Build the app
+      - name: Build and test the app
         shell: bash
         run: |
-          if swift build 2>&1 | tee "$RUNNER_TEMP/swift-build.log"; then
-            exit 0
-          fi
-          while IFS= read -r line; do
-            printf '::error::%s\n' "${line//%/%25}"
-          done < <(awk '/error:|warning:/{if (!seen[$0]++) print}' "$RUNNER_TEMP/swift-build.log" | head -30)
-          exit 1
-      - run: swift test
+          run_swift() {
+            local action=$1
+            local log="$RUNNER_TEMP/swift-$action.log"
+            if swift "$action" 2>&1 | tee "$log"; then
+              return 0
+            fi
+            while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done < <(awk '/[Ee]rror:|[Ff]ailed|[Ss]ignal/{if (!seen[$0]++ && ++count <= 30) print}' "$log")
+            return 1
+          }
+          run_swift build
+          run_swift test

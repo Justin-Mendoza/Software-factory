@@ -114,7 +114,7 @@ private final class CommandLifetime: @unchecked Sendable {
             process.terminate()
             DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
                 lock.withLock {
-                    if let process, process.isRunning {
+                    if let process = self.process, process.isRunning {
                         _ = kill(process.processIdentifier, SIGKILL)
                     }
                 }
