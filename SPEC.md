@@ -58,7 +58,7 @@ The map is the main area of the window. Use the first mockup as the reference fo
 
 The mockups set the visual direction. The exact color values, font, and animation duration can be set during implementation.
 
-The user approved idle motion for the closed blobs. Make each blob drift a short distance. Move the ends of the curved lines with their blobs. Hold a blob still while the developer hovers over it or opens it. Turn off idle motion when macOS Reduce Motion is on.
+The user approved idle motion for the closed blobs. Make each closed blob drift a short distance and slowly change its outline. Move the ends of the curved lines with their blobs. Hold a blob still while the developer hovers over it or opens it. Turn off idle motion when macOS Reduce Motion is on.
 
 ## Canvas controls and decision queue
 
@@ -104,7 +104,7 @@ Show the board in a vertical sidebar on the right. The table gives the sections 
 - Change the settings after a build fails. Verify that a standard retry keeps the saved settings. Verify that an explicit retry with current settings uses the new choice.
 - Sign in with an eligible ChatGPT account. Verify that Codex generates questions and drafts a specification. Verify that those actions leave the local project files unchanged.
 - Cause an AI request to fail after answering questions. Verify that the app keeps the answers and offers a retry.
-- Watch closed blobs at rest. Verify that they drift gently and that the lines follow them. Hover over a blob and open it. Verify that it stays still. Turn on Reduce Motion and verify that idle drift stops.
+- Watch closed blobs at rest. Verify that they drift and change shape. Verify that the lines follow them. Hover over a blob and open it. Verify that it stays still. Turn on Reduce Motion and verify that idle drift stops.
 - Pan with two fingers and pinch to zoom. Open a required blob by clicking its edge. Verify the red outline and rectangular choices.
 - Answer several questions while Codex loads a follow-up. Verify that each answer saves immediately and Codex processes the queue in order. Change a queued answer and verify that Codex uses the latest choice.
 - Double-click the blank canvas. Verify that the root appears at that point. Enter an idea and verify that the main questions appear to its right.

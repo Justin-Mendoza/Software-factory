@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import SoftwareFactory
 
@@ -33,5 +34,36 @@ final class MapDriftTests: XCTestCase {
         drift.setPaused([], at: resumedAt)
         XCTAssertEqual(drift.offset(for: first, at: resumedAt), frozen)
         XCTAssertNotEqual(drift.offset(for: first, at: resumedAt.addingTimeInterval(1)), frozen)
+    }
+
+    func testClosedOutlineChangesWhileOpenOutlineStaysStable() {
+        let start = Date(timeIntervalSinceReferenceDate: 100)
+        let id = UUID()
+        let drift = MapDrift(start: start)
+        let first = Blob(contour: drift.contour(for: id, at: start))
+        let later = Blob(contour: drift.contour(for: id, at: start.addingTimeInterval(2)))
+        let closed = CGRect(x: 0, y: 0, width: 218, height: 78)
+        let open = CGRect(x: 0, y: 0, width: 290, height: 315)
+
+        XCTAssertNotEqual(first.path(in: closed), later.path(in: closed))
+        XCTAssertEqual(first.path(in: open), later.path(in: open))
+        for shape in [first, later] {
+            let path = shape.path(in: closed)
+            XCTAssertTrue(path.contains(CGPoint(x: closed.midX, y: closed.midY)))
+            XCTAssertTrue(closed.contains(path.boundingRect))
+        }
+    }
+
+    func testPauseFreezesTheContourAndResumesAtTheSameShape() {
+        let start = Date(timeIntervalSinceReferenceDate: 100)
+        let id = UUID()
+        var drift = MapDrift(start: start)
+        let frozen = drift.contour(for: id, at: start)
+        drift.setPaused([id], at: start)
+        let resumedAt = start.addingTimeInterval(5)
+        XCTAssertEqual(drift.contour(for: id, at: resumedAt), frozen)
+        drift.setPaused([], at: resumedAt)
+        XCTAssertEqual(drift.contour(for: id, at: resumedAt), frozen)
+        XCTAssertNotEqual(drift.contour(for: id, at: resumedAt.addingTimeInterval(1)), frozen)
     }
 }

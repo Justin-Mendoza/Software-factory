@@ -28,12 +28,20 @@ struct MapDrift {
     }
 
     func offset(for id: UUID, at date: Date) -> CGSize {
+        let (x, y) = phases(for: id, at: date)
+        return CGSize(width: 6 * sin(x) + 2 * cos(y), height: 8 * cos(y) + 2 * sin(x))
+    }
+
+    func contour(for id: UUID, at date: Date) -> CGSize {
+        let (x, y) = phases(for: id, at: date)
+        return CGSize(width: sin(x + 0.9), height: cos(y - 0.6))
+    }
+
+    private func phases(for id: UUID, at date: Date) -> (Double, Double) {
         let pause = pauses[id]
         let time = (pause?.start ?? date).timeIntervalSince(start) - (pause?.duration ?? 0)
         let phase = Double(id.uuid.0) / 256 * 2 * Double.pi
         let rate = 0.53 + Double(id.uuid.1) / 256 * 0.24
-        let x = time * rate + phase
-        let y = time * rate * 0.76 + phase * 1.4
-        return CGSize(width: 6 * sin(x) + 2 * cos(y), height: 8 * cos(y) + 2 * sin(x))
+        return (time * rate + phase, time * rate * 0.76 + phase * 1.4)
     }
 }

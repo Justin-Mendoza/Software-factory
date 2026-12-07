@@ -84,30 +84,6 @@ private struct MapLayout {
     }
 }
 
-private struct Blob: Shape {
-    func path(in rect: CGRect) -> Path {
-        let w = rect.width
-        let h = rect.height
-        let r = min(30, min(w, h) * 0.42)
-        var path = Path()
-        path.move(to: CGPoint(x: r, y: 7))
-        path.addCurve(to: CGPoint(x: w - r, y: 4),
-                      control1: CGPoint(x: w * 0.39, y: 2), control2: CGPoint(x: w * 0.67, y: -1))
-        path.addCurve(to: CGPoint(x: w - 3, y: r + 1),
-                      control1: CGPoint(x: w - 7, y: 8), control2: CGPoint(x: w - 4, y: r * 0.5))
-        path.addCurve(to: CGPoint(x: w - r - 5, y: h - 6),
-                      control1: CGPoint(x: w + 3, y: h - 7), control2: CGPoint(x: w - r * 0.5, y: h - 3))
-        path.addCurve(to: CGPoint(x: r + 2, y: h - 4),
-                      control1: CGPoint(x: w * 0.6, y: h - 10), control2: CGPoint(x: w * 0.29, y: h + 1))
-        path.addCurve(to: CGPoint(x: 3, y: h - r),
-                      control1: CGPoint(x: 11, y: h - 4), control2: CGPoint(x: 4, y: h - r * 0.6))
-        path.addCurve(to: CGPoint(x: r, y: 7),
-                      control1: CGPoint(x: -1, y: r), control2: CGPoint(x: 5, y: 12))
-        path.closeSubpath()
-        return path
-    }
-}
-
 private struct BranchBirth: AnimatableModifier {
     var progress: CGFloat
     let offset: CGSize
@@ -235,11 +211,12 @@ struct MapCanvas: View {
             Color.clear.allowsHitTesting(false)
             connectors(layout.nodes, nodesByID: nodes, offsets: offsets, rootOffset: rootOffset)
             if map.rootQuestion == nil && (!map.idea.isEmpty || enteringIdea) {
-                root.offset(rootOffset)
+                root(contour: enteringIdea ? .zero : nodeContour(map.id, at: date)).offset(rootOffset)
                     .onHover { hover(map.id, isInside: $0) }
             }
             ForEach(layout.nodes) { node in
-                questionNode(node, parent: node.parent.flatMap { nodes[$0] }, drift: offsets[node.id] ?? .zero)
+                questionNode(node, parent: node.parent.flatMap { nodes[$0] }, drift: offsets[node.id] ?? .zero,
+                             contour: nodeContour(node.id, at: date))
             }
         }
     }
@@ -248,6 +225,10 @@ struct MapCanvas: View {
         guard !reduceMotion else { return .zero }
         let offset = drift.offset(for: id, at: date)
         return CGSize(width: offset.width * scale, height: offset.height * scale)
+    }
+
+    private func nodeContour(_ id: UUID, at date: Date) -> CGSize {
+        reduceMotion ? .zero : drift.contour(for: id, at: date)
     }
 
     private func displaced(_ point: CGPoint, by offset: CGSize) -> CGPoint {
@@ -307,7 +288,7 @@ struct MapCanvas: View {
         }
     }
 
-    private func questionNode(_ node: MapNode, parent: MapNode?, drift: CGSize) -> some View {
+    private func questionNode(_ node: MapNode, parent: MapNode?, drift: CGSize, contour: CGSize) -> some View {
         let x = parent?.position.x ?? CGFloat(map.rootX)
         let y = parent?.position.y ?? CGFloat(map.rootY)
         let offset = CGSize(width: (x - node.position.x) * scale, height: (y - node.position.y) * scale)
@@ -318,7 +299,7 @@ struct MapCanvas: View {
             identity: BranchBirth(progress: 1, offset: offset, fill: fill)
         )
         return QuestionBlob(question: node.question, map: map, expanded: expanded, hovered: hoveredNode == node.id,
-                            fill: fill, line: FactoryColor.branchLines[node.palette])
+                            fill: fill, line: FactoryColor.branchLines[node.palette], shape: Blob(contour: contour))
             .onHover { hover(node.id, isInside: $0) }
             .frame(width: node.width, height: node.height)
             .scaleEffect(scale)
@@ -370,8 +351,9 @@ struct MapCanvas: View {
         }
     }
 
-    private var root: some View {
-        Group {
+    private func root(contour: CGSize) -> some View {
+        let shape = Blob(contour: contour)
+        return Group {
             if enteringIdea {
                 TextField("Enter your idea", text: $idea)
                     .textFieldStyle(.roundedBorder)
@@ -393,12 +375,12 @@ struct MapCanvas: View {
         .padding(14)
         .frame(width: 194, height: 86)
         .background {
-            Blob()
+            shape
                 .fill(LinearGradient(colors: [FactoryColor.accent, FactoryColor.accentDeep],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
                 .shadow(color: FactoryColor.accent.opacity(0.28), radius: 12, x: 0, y: 6)
         }
-        .overlay { Blob().strokeBorderFallback(.white.opacity(0.36)) }
+        .overlay { shape.strokeBorderFallback(.white.opacity(0.36)) }
         .scaleEffect(scale)
         .position(project(CGPoint(x: map.rootX, y: map.rootY)))
     }
@@ -440,6 +422,7 @@ private struct QuestionBlob: View {
     let hovered: Bool
     let fill: Color
     let line: Color
+    let shape: Blob
     @State private var answer = ""
     @EnvironmentObject private var workspace: Workspace
 
@@ -449,7 +432,7 @@ private struct QuestionBlob: View {
                 Button { workspace.followLink(question.id) } label: {
                     Label(question.title, systemImage: "arrow.up.right.square")
                         .font(.headline).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Blob())
+                        .contentShape(shape)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens branch map")
@@ -465,18 +448,18 @@ private struct QuestionBlob: View {
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .multilineTextAlignment(.center).lineLimit(3)
                         .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Blob())
+                        .contentShape(shape)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(question.required ? "Required question. \(question.reason)" : "Open question")
             }
         }
         .background {
-            Blob()
+            shape
                 .fill(LinearGradient(colors: [FactoryColor.paper, fill],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
                 .overlay {
-                    Blob().fill(RadialGradient(colors: [.white.opacity(0.7), .clear],
+                    shape.fill(RadialGradient(colors: [.white.opacity(0.7), .clear],
                                                center: .topLeading, startRadius: 0, endRadius: 150))
                 }
                 .shadow(color: line.opacity(expanded || hovered ? 0.32 : 0.20),
@@ -484,11 +467,11 @@ private struct QuestionBlob: View {
                 .allowsHitTesting(false)
         }
         .overlay {
-            Blob().stroke(question.required ? Color(red: 0.70, green: 0.16, blue: 0.20) : line.opacity(hovered ? 1 : 0.62),
+            shape.stroke(question.required ? Color(red: 0.70, green: 0.16, blue: 0.20) : line.opacity(hovered ? 1 : 0.62),
                           lineWidth: question.required ? 2 : 1)
                 .allowsHitTesting(false)
         }
-        .contentShape(Blob())
+        .contentShape(shape)
         .animation(.easeInOut(duration: 0.18), value: hovered)
     }
 
