@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct SoftwareFactoryApp: App {
+    @NSApplicationDelegateAdaptor(FactoryAppDelegate.self) private var appDelegate
     @StateObject private var workspace = Workspace()
 
     var body: some Scene {
@@ -15,6 +16,18 @@ struct SoftwareFactoryApp: App {
                 .task { await workspace.refreshLogin() }
         }
         .defaultSize(width: 1220, height: 780)
+    }
+}
+
+@MainActor
+final class FactoryAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // A SwiftPM executable launched from Terminal can start without a regular activation policy.
+        NSApplication.shared.setActivationPolicy(.regular)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.activate()
     }
 }
 
