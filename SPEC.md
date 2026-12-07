@@ -38,6 +38,18 @@ The first release is a macOS desktop app for one developer at a time. The Mac st
 
 The map is the main area of the window. Use the first mockup as the reference for curved lines, soft blob shapes, and the question that expands in place. Use the second mockup as the reference for opening a specification while the map and board remain available. Keep the right sidebar in the same position in both views.
 
+## Visual style
+
+- Use a warm off-white canvas and dark charcoal text. Keep enough open space around the branches so the questions are easy to scan.
+- Use a clean sans-serif typeface. Give question titles more weight than explanations and answer choices. Use the same typeface on the map, in the spec, and on the board.
+- Use soft, irregular outlines for the nodes. Give branches muted lavender, sage, or peach fills. Use a related color for the connecting line. The question text and position identify each node.
+- Keep the closed blobs compact. Let an open blob expand into a larger surface with space for the question, explanation, choices, and custom answer field.
+- When a new question appears, stretch the parent outline toward it. Let the new blob separate and settle, with a curved line between the two nodes.
+- Use light surfaces and thin borders for the spec panel and the right sidebar. Use compact cards and clear section headings so the map remains the main part of the window.
+- Show statuses with text, such as **Draft**, **Approved spec**, and **Review requested**. Use color to support these labels.
+
+The mockups set the visual direction. The exact color values, font, and animation duration can be set during implementation.
+
 ## Draft and approval
 
 - Codex chooses a small set of required questions for each map. Show which questions are required and why. The developer must answer them before **Draft spec** becomes available.
