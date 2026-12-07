@@ -4,71 +4,82 @@ import SwiftUI
 private struct MapNode: Identifiable {
     let question: Question
     let parent: UUID?
-    let position: CGPoint
-    let width: CGFloat
-    let height: CGFloat
+    let depth: Int
+    var position: CGPoint
+    var width: CGFloat = 218
+    var height: CGFloat = 78
     let palette: Int
     var id: UUID { question.id }
 }
 
 private struct MapLayout {
-    var nodes: [MapNode] = []
+    private(set) var nodes: [MapNode] = []
     private var lane: CGFloat = 0
 
     init(map: DecisionMap, expanded: UUID?) {
         let questions = map.visibleQuestions
         let root = CGPoint(x: map.rootX, y: map.rootY)
+        let children = Dictionary(grouping: questions, by: \.parent)
         if let branch = questions.first(where: { $0.id == map.rootQuestion }) {
-            let height: CGFloat = expanded == branch.id ? 315 : 78
-            lane = root.y
-            let y = place(branch, parent: nil, x: root.x, color: 0, questions: questions, expanded: expanded)
-            nodes = nodes.map {
-                MapNode(question: $0.question, parent: $0.parent,
-                        position: CGPoint(x: $0.position.x, y: $0.position.y - y + root.y),
-                        width: $0.width, height: $0.id == branch.id ? height : $0.height, palette: $0.palette)
-            }
+            let y = place(branch, parent: nil, depth: 0, rootX: root.x, color: 0, children: children)
+            shift(by: root.y - y)
         } else {
-            let first = questions.filter { $0.parent == nil }
-            for (index, question) in first.enumerated() {
-                _ = place(question, parent: nil, x: root.x + 295, color: index % 3,
-                          questions: questions, expanded: expanded)
+            for (index, question) in (children[nil] ?? []).enumerated() {
+                _ = place(question, parent: nil, depth: 1, rootX: root.x, color: index % 3, children: children)
             }
             if let top = nodes.map(\.position.y).min(), let bottom = nodes.map(\.position.y).max() {
-                let shift = root.y - (top + bottom) / 2
-                nodes = nodes.map {
-                    MapNode(question: $0.question, parent: $0.parent,
-                            position: CGPoint(x: $0.position.x, y: $0.position.y + shift),
-                            width: $0.width, height: $0.height, palette: $0.palette)
-                }
+                shift(by: root.y - (top + bottom) / 2)
             }
+        }
+        if let index = nodes.firstIndex(where: { $0.id == expanded }) {
+            expand(index)
         }
     }
 
-    private mutating func place(_ question: Question, parent: UUID?, x: CGFloat, color: Int,
-                                questions: [Question], expanded: UUID?) -> CGFloat {
-        let isOpen = question.id == expanded
-        let width: CGFloat = isOpen ? 290 : 218
-        let height: CGFloat = isOpen ? 315 : 78
-        let children = questions.filter { $0.parent == question.id }
+    private mutating func place(_ question: Question, parent: UUID?, depth: Int, rootX: CGFloat, color: Int,
+                                children: [UUID?: [Question]]) -> CGFloat {
+        let descendants = children[question.id] ?? []
         let y: CGFloat
-        if children.isEmpty {
-            y = lane + height / 2
-            lane += height + 28
+        if descendants.isEmpty {
+            y = lane
+            lane += 106
         } else {
-            let start = lane
             var positions: [CGFloat] = []
-            for child in children {
-                positions.append(place(
-                    child, parent: question.id, x: x + (isOpen ? 350 : 295), color: color,
-                    questions: questions, expanded: expanded
-                ))
+            for child in descendants {
+                positions.append(place(child, parent: question.id, depth: depth + 1,
+                                       rootX: rootX, color: color, children: children))
             }
-            y = ((positions.first ?? start) + (positions.last ?? start)) / 2
-            lane = max(lane, start + height + 28, y + height / 2 + 28)
+            y = ((positions.first ?? lane) + (positions.last ?? lane)) / 2
         }
-        nodes.append(MapNode(question: question, parent: parent, position: CGPoint(x: x, y: y),
-                             width: width, height: height, palette: color))
+        nodes.append(MapNode(question: question, parent: parent, depth: depth,
+                             position: CGPoint(x: rootX + CGFloat(depth) * 295, y: y), palette: color))
         return y
+    }
+
+    private mutating func shift(by offset: CGFloat) {
+        for index in nodes.indices {
+            nodes[index].position.y += offset
+        }
+    }
+
+    private mutating func expand(_ selected: Int) {
+        nodes[selected].width = 290
+        nodes[selected].height = 315
+        let column = nodes.indices.filter { nodes[$0].depth == nodes[selected].depth }
+            .sorted { nodes[$0].position.y < nodes[$1].position.y }
+        guard let pivot = column.firstIndex(of: selected) else { return }
+        var edge = nodes[selected].position.y - nodes[selected].height / 2
+        for index in column[..<pivot].reversed() {
+            let center = min(nodes[index].position.y, edge - 28 - nodes[index].height / 2)
+            nodes[index].position.y = center
+            edge = center - nodes[index].height / 2
+        }
+        edge = nodes[selected].position.y + nodes[selected].height / 2
+        for index in column.dropFirst(pivot + 1) {
+            let center = max(nodes[index].position.y, edge + 28 + nodes[index].height / 2)
+            nodes[index].position.y = center
+            edge = center + nodes[index].height / 2
+        }
     }
 }
 
@@ -107,82 +118,105 @@ struct MapCanvas: View {
 
     var body: some View {
         GeometryReader { area in
-            let layout = MapLayout(map: map, expanded: workspace.openedQuestion)
-            ZStack(alignment: .topLeading) {
-                FactoryColor.canvas
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture().updating($drag) { value, state, _ in
-                        state = value.translation
-                    }.onEnded { value in
-                        pan.width += value.translation.width
-                        pan.height += value.translation.height
-                    })
-                    .gesture(SpatialTapGesture(count: 2).onEnded { tap in
-                        guard map.idea.isEmpty else { return }
-                        workspace.placeRoot(on: map.id, x: (tap.location.x - pan.width) / scale,
-                                            y: (tap.location.y - pan.height) / scale)
-                        enteringIdea = true
-                        ideaFocus = true
-                    })
-                if map.idea.isEmpty && !enteringIdea {
-                    Text("Double-click to add your idea")
-                        .font(.title3.weight(.medium))
-                        .foregroundStyle(FactoryColor.secondary)
-                        .position(x: area.size.width / 2, y: area.size.height / 2)
-                        .allowsHitTesting(false)
+            canvas(size: area.size)
+                .overlay(alignment: .topLeading) { backButton }
+                .overlay(alignment: .bottomLeading) { controls }
+                .onAppear {
+                    if map.rootQuestion != nil {
+                        pan = CGSize(width: 150 - CGFloat(map.rootX), height: area.size.height / 2 - CGFloat(map.rootY))
+                    }
+                    centerQuestion(workspace.openedQuestion, in: area.size)
                 }
-                connectors(layout.nodes)
-                if map.rootQuestion == nil && (!map.idea.isEmpty || enteringIdea) { root }
-                ForEach(layout.nodes) { node in
-                    let parent = layout.nodes.first { $0.id == node.parent }
-                    let offset = CGSize(width: ((parent?.position.x ?? map.rootX) - node.position.x) * scale,
-                                        height: ((parent?.position.y ?? map.rootY) - node.position.y) * scale)
-                    QuestionBlob(
-                        question: node.question, map: map,
-                        expanded: workspace.openedQuestion == node.id,
-                        fill: FactoryColor.branchFills[node.palette], line: FactoryColor.branchLines[node.palette]
-                    )
-                    .frame(width: node.width, height: node.height)
-                    .scaleEffect(scale)
-                    .position(project(node.position))
-                    .transition(.offset(offset).combined(with: .opacity))
-                    .zIndex(workspace.openedQuestion == node.id ? 1 : 0)
+                .onChange(of: workspace.openedQuestion) { _, question in
+                    centerQuestion(question, in: area.size)
                 }
+        }
+    }
+
+    private func canvas(size: CGSize) -> some View {
+        let layout = MapLayout(map: map, expanded: workspace.openedQuestion)
+        return ZStack(alignment: .topLeading) {
+            canvasBackground
+            if map.idea.isEmpty && !enteringIdea {
+                Text("Double-click to add your idea")
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(FactoryColor.secondary)
+                    .position(x: size.width / 2, y: size.height / 2)
+                    .allowsHitTesting(false)
             }
+            connectors(layout.nodes)
+            if map.rootQuestion == nil && (!map.idea.isEmpty || enteringIdea) { root }
+            ForEach(layout.nodes) { node in
+                questionNode(node, parent: layout.nodes.first { $0.id == node.parent })
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(zoomGesture)
+        .clipped()
+    }
+
+    private var canvasBackground: some View {
+        FactoryColor.canvas
             .contentShape(Rectangle())
-            .gesture(MagnifyGesture().updating($magnify) { value, state, _ in
-                state = value.magnification
-            }.onEnded { value in
-                zoom = min(2, max(0.35, zoom * value.magnification))
+            .simultaneousGesture(panGesture)
+            .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
+                guard map.idea.isEmpty else { return }
+                workspace.placeRoot(on: map.id, x: Double((tap.location.x - pan.width) / scale),
+                                    y: Double((tap.location.y - pan.height) / scale))
+                enteringIdea = true
+                ideaFocus = true
             })
-            .clipped()
-            .overlay(alignment: .topLeading) {
-                if let branch = map.rootQuestion {
-                    Button { workspace.returnToParent(of: branch) } label: {
-                        Label("Back to parent map", systemImage: "arrow.left")
-                    }
-                    .padding(14)
-                }
+    }
+
+    private var panGesture: some Gesture {
+        DragGesture().updating($drag) { value, state, _ in
+            state = value.translation
+        }.onEnded { value in
+            pan.width += value.translation.width
+            pan.height += value.translation.height
+        }
+    }
+
+    private var zoomGesture: some Gesture {
+        MagnifyGesture().updating($magnify) { value, state, _ in
+            state = value.magnification
+        }.onEnded { value in
+            zoom = min(2, max(0.35, zoom * value.magnification))
+        }
+    }
+
+    @ViewBuilder
+    private var backButton: some View {
+        if let branch = map.rootQuestion {
+            Button { workspace.returnToParent(of: branch) } label: {
+                Label("Back to parent map", systemImage: "arrow.left")
             }
-            .overlay(alignment: .bottomLeading) {
-                controls
-            }
-            .onAppear {
-                if map.rootQuestion != nil {
-                    pan = CGSize(width: 150 - map.rootX, height: area.size.height / 2 - map.rootY)
-                }
-            }
-            .onChange(of: workspace.openedQuestion) { _, question in
-                guard let question,
-                      let item = MapLayout(map: map, expanded: question).nodes.first(where: { $0.id == question }) else { return }
-                let point = project(item.position)
-                if point.x < 150 || point.x > area.size.width - 150 ||
-                    point.y < 160 || point.y > area.size.height - 160 {
-                    withAnimation(.easeInOut(duration: 0.28)) {
-                        pan = CGSize(width: area.size.width / 2 - item.position.x * scale,
-                                     height: area.size.height / 2 - item.position.y * scale)
-                    }
-                }
+            .padding(14)
+        }
+    }
+
+    private func questionNode(_ node: MapNode, parent: MapNode?) -> some View {
+        let x = parent?.position.x ?? CGFloat(map.rootX)
+        let y = parent?.position.y ?? CGFloat(map.rootY)
+        let offset = CGSize(width: (x - node.position.x) * scale, height: (y - node.position.y) * scale)
+        let expanded = workspace.openedQuestion == node.id
+        return QuestionBlob(question: node.question, map: map, expanded: expanded,
+                            fill: FactoryColor.branchFills[node.palette], line: FactoryColor.branchLines[node.palette])
+            .frame(width: node.width, height: node.height)
+            .scaleEffect(scale)
+            .position(project(node.position))
+            .transition(.offset(offset).combined(with: .scale(scale: 0.55)).combined(with: .opacity))
+            .zIndex(expanded ? 1 : 0)
+    }
+
+    private func centerQuestion(_ question: UUID?, in size: CGSize) {
+        guard let question,
+              let item = MapLayout(map: map, expanded: question).nodes.first(where: { $0.id == question }) else { return }
+        let point = project(item.position)
+        if point.x < 150 || point.x > size.width - 150 || point.y < 160 || point.y > size.height - 160 {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                pan = CGSize(width: size.width / 2 - item.position.x * scale,
+                             height: size.height / 2 - item.position.y * scale)
             }
         }
     }
@@ -325,10 +359,16 @@ private struct QuestionBlob: View {
                         .font(.callout).foregroundStyle(FactoryColor.secondary)
                     if let saved = question.answer {
                         Text("Answer: \(saved)").font(.callout.weight(.medium))
+                        if !question.exploredAnswers.contains(saved) {
+                            Button("Generate follow-up questions") {
+                                workspace.retryFollowUp(question, in: map.id)
+                            }
+                            .disabled(workspace.aiBusy)
+                        }
                     } else if let proposal = map.draft?.proposals.first(where: { $0.question == question.id }) {
                         Text("\(proposal.answer) · Suggested by AI").font(.callout)
                     }
-                    ForEach(Array(Set(question.choices + question.exploredAnswers)).sorted(), id: \.self) { choice in
+                    ForEach(choices, id: \.self) { choice in
                         Button {
                             workspace.answer(question, with: choice, in: map.id)
                         } label: {
@@ -358,6 +398,11 @@ private struct QuestionBlob: View {
         }
         .padding(18)
         .onAppear { answer = question.answer ?? "" }
+    }
+
+    private var choices: [String] {
+        var seen = Set<String>()
+        return (question.choices + question.exploredAnswers).filter { seen.insert($0).inserted }
     }
 
     private func saveAnswer() {

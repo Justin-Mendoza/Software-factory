@@ -212,6 +212,11 @@ final class Workspace: ObservableObject {
         }.map(\.id)
     }
 
+    func retryFollowUp(_ question: Question, in id: UUID) {
+        guard let answer = question.answer, !question.exploredAnswers.contains(answer) else { return }
+        followUp(on: question.id, answer: answer, in: id, revise: [])
+    }
+
     private func followUp(on question: UUID, answer: String, in id: UUID, revise: [UUID]) {
         guard let map = data.maps.first(where: { $0.id == id }),
               let node = map.questions.first(where: { $0.id == question }), node.answer == answer else { return }
