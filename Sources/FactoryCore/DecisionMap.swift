@@ -7,6 +7,7 @@ public struct Question: Codable, Identifiable, Equatable {
     public var choices: [String]
     public var required: Bool
     public var parent: UUID?
+    public var startingIdea: UUID?
     public var pathAnswer: String?
     public var answer: String?
     public var exploredAnswers: [String] = []
@@ -78,6 +79,20 @@ public struct Specification: Codable, Equatable {
     }
 }
 
+public struct StartingIdea: Codable, Identifiable, Equatable {
+    public let id: UUID
+    public let title: String
+    public let x: Double
+    public let y: Double
+
+    public init(id: UUID = UUID(), title: String, x: Double, y: Double) {
+        self.id = id
+        self.title = title
+        self.x = x
+        self.y = y
+    }
+}
+
 public struct DecisionMap: Codable, Identifiable {
     public var id = UUID()
     public var idea = ""
@@ -88,15 +103,48 @@ public struct DecisionMap: Codable, Identifiable {
     public var detached: Set<UUID> = []
     public var draft: Specification?
     private var draftNeedsUpdate: Bool?
+    private var additionalIdeas: [StartingIdea]?
+
+    public var startingIdeas: [StartingIdea] {
+        var ideas = additionalIdeas ?? []
+        if rootQuestion == nil && !idea.isEmpty {
+            ideas.insert(StartingIdea(id: id, title: idea, x: rootX, y: rootY), at: 0)
+        }
+        return ideas
+    }
+
     public var activeQuestions: [Question] {
-        subtree(parent: rootQuestion, includeRoot: rootQuestion != nil, followLinks: true)
+        mapQuestions(followLinks: true)
     }
 
     public var visibleQuestions: [Question] {
-        subtree(parent: rootQuestion, includeRoot: rootQuestion != nil, followLinks: false)
+        mapQuestions(followLinks: false)
     }
 
     public init() {}
+
+    public mutating func addStartingIdea(title: String, x: Double, y: Double) -> UUID {
+        markDraftOutOfDate()
+        if rootQuestion == nil && idea.isEmpty {
+            idea = title
+            rootX = x
+            rootY = y
+            return id
+        }
+        let starting = StartingIdea(title: title, x: x, y: y)
+        additionalIdeas = (additionalIdeas ?? []) + [starting]
+        return starting.id
+    }
+
+    public func hasMainQuestions(for startingIdea: UUID) -> Bool {
+        let source = startingIdea == id ? nil : startingIdea
+        return questions.contains { $0.parent == nil && $0.startingIdea == source }
+    }
+
+    private func mapQuestions(followLinks: Bool) -> [Question] {
+        let branch = rootQuestion.map { subtree(parent: $0, includeRoot: true, followLinks: followLinks) } ?? []
+        return branch + subtree(parent: nil, includeRoot: false, followLinks: followLinks)
+    }
 
     private func subtree(parent: UUID?, includeRoot: Bool, followLinks: Bool) -> [Question] {
         if includeRoot, let root = questions.first(where: { $0.id == parent }) {
@@ -104,7 +152,9 @@ public struct DecisionMap: Codable, Identifiable {
         }
         let answer = questions.first { $0.id == parent }?.answer
         return questions.filter { question in
-            question.parent == parent && (parent == nil || (answer != nil && question.pathAnswer == answer))
+            guard question.parent == parent else { return false }
+            if parent == nil { return rootQuestion == nil || question.startingIdea != nil }
+            return answer != nil && question.pathAnswer == answer
         }.flatMap { question in
             if !followLinks && detached.contains(question.id) { return [question] }
             return [question] + subtree(parent: question.id, includeRoot: false, followLinks: followLinks)
@@ -116,7 +166,8 @@ public struct DecisionMap: Codable, Identifiable {
     }
 
     public var canDraft: Bool {
-        !activeQuestions.isEmpty && unansweredRequired == 0
+        !activeQuestions.isEmpty && unansweredRequired == 0 &&
+            startingIdeas.allSatisfy { hasMainQuestions(for: $0.id) }
     }
 
     public var isDraftOutOfDate: Bool {

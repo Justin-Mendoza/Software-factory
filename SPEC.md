@@ -36,7 +36,8 @@ The first release is a macOS desktop app for one developer at a time. The Mac st
 ## Decision map
 
 - Start with a blank canvas. Show the instruction **Double-click to add your idea**.
-- A double-click creates the first node at that point on the canvas. This node is the root of the map. After the developer enters an idea, the app adds a small set of main questions to the right of the root.
+- A double-click on the blank canvas starts an idea at that point. After the developer enters the idea, the app adds main questions to its right.
+- The user approved multiple starting ideas on one map. Double-click another blank part of the canvas to add an idea. Each idea has its own branches. All active branches share one draft and one required-question count. Wait for every idea to have main questions before drafting. Adding an idea marks an existing draft **Out of date**. Existing maps keep their original idea and answers.
 - Lay out the map from left to right. Put each follow-up question to the right of its parent. Give branches room to spread up and down. Use curved lines to show which parent each question comes from.
 - The developer can open any available question and move between branches in any order. The developer can pan and zoom the canvas. The map keeps the answers as the developer moves.
 - Inside a closed question node, show only the question text. When the developer selects the node, it expands in place. It shows why the decision matters, suggested choices, and a text field for a custom answer. Make room for the expanded node so it does not cover other questions.
@@ -117,6 +118,7 @@ Show the board in a vertical sidebar on the right. The table gives the sections 
 - Pan with two fingers and pinch to zoom. Open a required blob by clicking its edge. Verify the red outline and rectangular choices.
 - Answer several questions while Codex loads a follow-up. Verify that each answer saves immediately and Codex processes the queue in order. Change a queued answer and verify that Codex uses the latest choice.
 - Double-click the blank canvas. Verify that the root appears at that point. Enter an idea and verify that the main questions appear to its right.
+- Add a second starting idea. Verify that it appears at the selected point and gets its own questions. Verify that the required-question count and the shared draft include both ideas.
 - Add follow-up questions on two branches. Verify that each appears to the right of its parent and has a curved line to it. Pan and zoom to reach another branch. Answer the questions in either order and verify that both answers remain on the map.
 - Open a question node. Verify that it expands in place and that nearby questions stay visible. Write a custom answer and verify that the map saves it and can add a follow-up question.
 - Change an earlier answer and then select it again. Verify that the app restores its answers. Verify that the other path does not affect the draft.

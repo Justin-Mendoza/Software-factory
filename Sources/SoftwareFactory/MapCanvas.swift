@@ -2,10 +2,16 @@ import AppKit
 import FactoryCore
 import SwiftUI
 
+private let startingNodeSize = CGSize(width: 194, height: 86)
+
+private extension StartingIdea {
+    var position: CGPoint { CGPoint(x: x, y: y) }
+}
+
 private struct MapNode: Identifiable {
     let question: Question
     let parent: UUID?
-    let depth: Int
+    let startingIdea: UUID?
     var position: CGPoint
     var width: CGFloat = 218
     var height: CGFloat = 78
@@ -14,30 +20,50 @@ private struct MapNode: Identifiable {
 }
 
 private struct MapLayout {
+    let ideas: [StartingIdea]
     private(set) var nodes: [MapNode] = []
     private var lane: CGFloat = 0
 
     init(map: DecisionMap, expanded: UUID?) {
+        ideas = map.startingIdeas
         let questions = map.visibleQuestions
-        let root = CGPoint(x: map.rootX, y: map.rootY)
         let children = Dictionary(grouping: questions, by: \.parent)
+        var occupied = ideas.map { idea in
+            CGRect(x: idea.position.x - startingNodeSize.width / 2, y: idea.position.y - startingNodeSize.height / 2,
+                   width: startingNodeSize.width, height: startingNodeSize.height)
+        }
         if let branch = questions.first(where: { $0.id == map.rootQuestion }) {
-            let y = place(branch, parent: nil, depth: 0, rootX: root.x, color: 0, children: children)
-            shift(by: root.y - y)
-        } else {
-            for (index, question) in (children[nil] ?? []).enumerated() {
-                _ = place(question, parent: nil, depth: 1, rootX: root.x, color: index % 3, children: children)
+            let root = CGPoint(x: map.rootX, y: map.rootY)
+            let y = place(branch, parent: nil, startingIdea: nil, x: root.x, color: 0, children: children)
+            shift(0..<nodes.count, by: root.y - y)
+            occupied.append(bounds(for: 0..<nodes.count))
+        }
+        let mainQuestions = Dictionary(grouping: children[nil] ?? []) { $0.startingIdea ?? map.id }
+        for idea in ideas {
+            let start = nodes.count
+            lane = 0
+            for (index, question) in (mainQuestions[idea.id] ?? []).enumerated() {
+                _ = place(question, parent: nil, startingIdea: idea.id, x: idea.position.x + 295,
+                          color: index % 3, children: children)
             }
-            if let top = nodes.map(\.position.y).min(), let bottom = nodes.map(\.position.y).max() {
-                shift(by: root.y - (top + bottom) / 2)
+            let newNodes = start..<nodes.count
+            guard !newNodes.isEmpty else { continue }
+            let range = bounds(for: newNodes)
+            shift(newNodes, by: idea.position.y - range.midY)
+            var group = bounds(for: newNodes)
+            while let obstacle = occupied.first(where: { group.insetBy(dx: -16, dy: -18).intersects($0) }) {
+                let offset = obstacle.maxY + 20 - group.minY
+                shift(newNodes, by: offset)
+                group = group.offsetBy(dx: 0, dy: offset)
             }
+            occupied.append(group)
         }
         if let index = nodes.firstIndex(where: { $0.id == expanded }) {
             expand(index)
         }
     }
 
-    private mutating func place(_ question: Question, parent: UUID?, depth: Int, rootX: CGFloat, color: Int,
+    private mutating func place(_ question: Question, parent: UUID?, startingIdea: UUID?, x: CGFloat, color: Int,
                                 children: [UUID?: [Question]]) -> CGFloat {
         let descendants = children[question.id] ?? []
         let y: CGFloat
@@ -47,26 +73,34 @@ private struct MapLayout {
         } else {
             var positions: [CGFloat] = []
             for child in descendants {
-                positions.append(place(child, parent: question.id, depth: depth + 1,
-                                       rootX: rootX, color: color, children: children))
+                positions.append(place(child, parent: question.id, startingIdea: startingIdea,
+                                       x: x + 295, color: color, children: children))
             }
             y = ((positions.first ?? lane) + (positions.last ?? lane)) / 2
         }
-        nodes.append(MapNode(question: question, parent: parent, depth: depth,
-                             position: CGPoint(x: rootX + CGFloat(depth) * 295, y: y), palette: color))
+        nodes.append(MapNode(question: question, parent: parent, startingIdea: startingIdea,
+                             position: CGPoint(x: x, y: y), palette: color))
         return y
     }
 
-    private mutating func shift(by offset: CGFloat) {
-        for index in nodes.indices {
-            nodes[index].position.y += offset
+    private func bounds(for indices: Range<Int>) -> CGRect {
+        indices.reduce(CGRect.null) { bounds, index in
+            let node = nodes[index]
+            return bounds.union(CGRect(x: node.position.x - node.width / 2, y: node.position.y - node.height / 2,
+                                       width: node.width, height: node.height))
         }
+    }
+
+    private mutating func shift(_ indices: Range<Int>, by offset: CGFloat) {
+        for index in indices { nodes[index].position.y += offset }
     }
 
     private mutating func expand(_ selected: Int) {
         nodes[selected].width = 290
         nodes[selected].height = 315
-        let column = nodes.indices.filter { nodes[$0].depth == nodes[selected].depth }
+        let column = nodes.indices.filter {
+            abs(nodes[$0].position.x - nodes[selected].position.x) < (nodes[$0].width + nodes[selected].width) / 2 + 12
+        }
             .sorted { nodes[$0].position.y < nodes[$1].position.y }
         guard let pivot = column.firstIndex(of: selected) else { return }
         var edge = nodes[selected].position.y - nodes[selected].height / 2
@@ -136,7 +170,7 @@ struct MapCanvas: View {
     @State private var zoom: CGFloat = 1
     @GestureState private var magnify: CGFloat = 1
     @State private var idea = ""
-    @State private var enteringIdea = false
+    @State private var ideaPosition: CGPoint?
     @FocusState private var ideaFocus: Bool
 
     private var scale: CGFloat { min(2, max(0.35, zoom * magnify)) }
@@ -176,7 +210,7 @@ struct MapCanvas: View {
         let paused = reduceMotion || scenePhase != .active || map.idea.isEmpty
         return ZStack(alignment: .topLeading) {
             canvasBackground
-            if map.idea.isEmpty && !enteringIdea {
+            if map.idea.isEmpty && ideaPosition == nil {
                 MapEmptyPrompt()
                     .position(x: size.width / 2, y: size.height / 2)
                     .allowsHitTesting(false)
@@ -201,20 +235,24 @@ struct MapCanvas: View {
 
     private func mapContents(_ layout: MapLayout, at date: Date) -> some View {
         let offsets = Dictionary(uniqueKeysWithValues: layout.nodes.map { ($0.id, nodeDrift($0.id, at: date)) })
-        let rootOffset = enteringIdea ? CGSize.zero : nodeDrift(map.id, at: date)
+        let roots = Dictionary(uniqueKeysWithValues: layout.ideas.map { ($0.id, $0.position) })
+        let rootOffsets = Dictionary(uniqueKeysWithValues: layout.ideas.map { ($0.id, nodeDrift($0.id, at: date)) })
         let nodes = Dictionary(uniqueKeysWithValues: layout.nodes.map { ($0.id, $0) })
         return ZStack(alignment: .topLeading) {
-            // Keep the animation layer the same size as the canvas, including when there are no nodes.
             Color.clear.allowsHitTesting(false)
-            connectors(layout.nodes, nodesByID: nodes, offsets: offsets, rootOffset: rootOffset)
-            if map.rootQuestion == nil && (!map.idea.isEmpty || enteringIdea) {
-                root(contour: enteringIdea ? .zero : nodeContour(map.id, at: date)).offset(rootOffset)
-                    .onHover { hover(map.id, isInside: $0) }
+            connectors(layout.nodes, nodesByID: nodes, offsets: offsets, roots: roots, rootOffsets: rootOffsets)
+            ForEach(layout.ideas) { root in
+                rootNode(root, contour: nodeContour(root.id, at: date))
+                    .offset(rootOffsets[root.id] ?? .zero)
+                    .onHover { hover(root.id, isInside: $0) }
             }
             ForEach(layout.nodes) { node in
-                questionNode(node, parent: node.parent.flatMap { nodes[$0] }, drift: offsets[node.id] ?? .zero,
+                let parent = node.parent.flatMap { nodes[$0]?.position }
+                    ?? node.startingIdea.flatMap { roots[$0] }
+                questionNode(node, origin: parent, drift: offsets[node.id] ?? .zero,
                              contour: nodeContour(node.id, at: date))
             }
+            if let ideaPosition { ideaEditor(at: ideaPosition).zIndex(2) }
         }
     }
 
@@ -250,10 +288,10 @@ struct MapCanvas: View {
             .contentShape(Rectangle())
             .simultaneousGesture(panGesture)
             .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
-                guard map.idea.isEmpty else { return }
-                workspace.placeRoot(on: map.id, x: Double((tap.location.x - pan.width) / scale),
-                                    y: Double((tap.location.y - pan.height) / scale))
-                enteringIdea = true
+                guard ideaPosition == nil else { return }
+                idea = ""
+                ideaPosition = CGPoint(x: (tap.location.x - pan.width) / scale,
+                                       y: (tap.location.y - pan.height) / scale)
                 ideaFocus = true
             })
     }
@@ -285,9 +323,9 @@ struct MapCanvas: View {
         }
     }
 
-    private func questionNode(_ node: MapNode, parent: MapNode?, drift: CGSize, contour: CGSize) -> some View {
-        let x = parent?.position.x ?? CGFloat(map.rootX)
-        let y = parent?.position.y ?? CGFloat(map.rootY)
+    private func questionNode(_ node: MapNode, origin: CGPoint?, drift: CGSize, contour: CGSize) -> some View {
+        let x = origin?.x ?? node.position.x
+        let y = origin?.y ?? node.position.y
         let offset = CGSize(width: (x - node.position.x) * scale, height: (y - node.position.y) * scale)
         let expanded = workspace.openedQuestion == node.id
         let fill = FactoryColor.branchFills[node.palette]
@@ -325,14 +363,16 @@ struct MapCanvas: View {
     }
 
     private func connectors(_ nodes: [MapNode], nodesByID: [UUID: MapNode],
-                            offsets: [UUID: CGSize], rootOffset: CGSize) -> some View {
+                            offsets: [UUID: CGSize], roots: [UUID: CGPoint],
+                            rootOffsets: [UUID: CGSize]) -> some View {
         ForEach(nodes) { node in
-            if node.id != map.rootQuestion {
-                let parent = node.parent.flatMap { nodesByID[$0] }
-                let start = parent.map { CGPoint(x: $0.position.x + $0.width / 2 - 5, y: $0.position.y) }
-                    ?? CGPoint(x: map.rootX + 94, y: map.rootY)
+            let parent = node.parent.flatMap { nodesByID[$0] }
+            let root = node.startingIdea.flatMap { roots[$0] }
+            let rootEdge = root.map { CGPoint(x: $0.x + startingNodeSize.width / 2 - 3, y: $0.y) }
+            if let start = parent.map({ CGPoint(x: $0.position.x + $0.width / 2 - 5, y: $0.position.y) }) ?? rootEdge {
                 let end = CGPoint(x: node.position.x - node.width / 2 + 4, y: node.position.y)
-                let startOffset = node.parent.flatMap { offsets[$0] } ?? rootOffset
+                let startOffset = node.parent.flatMap { offsets[$0] }
+                    ?? node.startingIdea.flatMap { rootOffsets[$0] } ?? .zero
                 let endOffset = offsets[node.id] ?? .zero
                 let color = FactoryColor.branchLines[node.palette]
                 BranchCurve(start: project(start), end: project(end),
@@ -348,38 +388,64 @@ struct MapCanvas: View {
         }
     }
 
-    private func root(contour: CGSize) -> some View {
-        let shape = Blob(contour: contour)
-        return Group {
-            if enteringIdea {
-                TextField("Enter your idea", text: $idea)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($ideaFocus)
-                    .task { ideaFocus = true }
-                    .onSubmit {
-                        guard !idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                        workspace.changeIdea(on: map.id, to: idea)
-                        enteringIdea = false
-                    }
-            } else {
-                Text(map.idea)
+    private func rootNode(_ root: StartingIdea, contour: CGSize) -> some View {
+        let generated = map.hasMainQuestions(for: root.id)
+        let pending = workspace.mainQuestionsPending(for: map.id, startingIdea: root.id)
+        return startingBlob(at: root.position, contour: contour) {
+            VStack(spacing: 5) {
+                Text(root.title)
                     .font(.system(size: 17, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
-                    .lineLimit(4)
+                    .lineLimit(generated ? 4 : 2)
                     .multilineTextAlignment(.center)
+                if !generated {
+                    if pending {
+                        ProgressView().controlSize(.small).tint(.white)
+                            .accessibilityLabel("Generating questions")
+                    } else {
+                        Button("Generate questions") {
+                            workspace.mainQuestions(for: map.id, startingIdea: root.id)
+                        }
+                        .buttonStyle(.link)
+                        .tint(.white)
+                        .font(.caption)
+                    }
+                }
             }
         }
-        .padding(14)
-        .frame(width: 194, height: 86)
-        .background {
-            shape
-                .fill(LinearGradient(colors: [FactoryColor.accent, FactoryColor.accentDeep],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .shadow(color: FactoryColor.accent.opacity(0.28), radius: 12, x: 0, y: 6)
+    }
+
+    private func ideaEditor(at position: CGPoint) -> some View {
+        startingBlob(at: position, contour: .zero) {
+            TextField("Enter your idea", text: $idea)
+                .textFieldStyle(.roundedBorder)
+                .focused($ideaFocus)
+                .task { ideaFocus = true }
+                .onSubmit {
+                    guard !idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                    workspace.addStartingIdea(idea, to: map.id, x: position.x, y: position.y)
+                    ideaPosition = nil
+                }
+                .onExitCommand { ideaPosition = nil }
         }
-        .overlay { shape.strokeBorderFallback(.white.opacity(0.36)) }
-        .scaleEffect(scale)
-        .position(project(CGPoint(x: map.rootX, y: map.rootY)))
+    }
+
+    private func startingBlob<Content: View>(at position: CGPoint, contour: CGSize,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        let shape = Blob(contour: contour)
+        return content()
+            .padding(14)
+            .frame(width: startingNodeSize.width, height: startingNodeSize.height)
+            .background {
+                shape
+                    .fill(LinearGradient(colors: [FactoryColor.accent, FactoryColor.accentDeep],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .shadow(color: FactoryColor.accent.opacity(0.28), radius: 12, x: 0, y: 6)
+            }
+            .overlay { shape.strokeBorderFallback(.white.opacity(0.36)) }
+            .contentShape(shape)
+            .scaleEffect(scale)
+            .position(project(position))
     }
 
     private var controls: some View {
@@ -397,9 +463,6 @@ struct MapCanvas: View {
                         .foregroundStyle(FactoryColor.secondary)
                     Button(map.draft == nil ? "Draft spec" : "Open spec") { workspace.draft(for: map.id) }
                         .disabled(map.draft == nil && (!map.canDraft || workspace.aiBusy))
-                } else if map.rootQuestion == nil {
-                    Button("Generate questions") { workspace.mainQuestions(for: map.id) }
-                        .disabled(workspace.aiBusy)
                 }
             }
         }

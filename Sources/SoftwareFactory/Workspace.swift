@@ -29,8 +29,16 @@ final class Workspace: ObservableObject {
         var answer: String
     }
 
+    private struct MainQuestionsRequest: Equatable {
+        let map: UUID
+        let startingIdea: UUID
+    }
+
+    @Published private var mainQuestionRequests: [MainQuestionsRequest] = []
+    @Published private var activeMainQuestions: MainQuestionsRequest?
     @Published private var followUps: [FollowUp] = []
     @Published private var activeFollowUp: FollowUp?
+    private let mainQuestionGenerator: ((String) async throws -> AIQuestions)?
     private let followUpQuestions: ((String) async throws -> AIQuestions)?
     private let draftSpecification: ((String) async throws -> AIDraft)?
     private var retryAI: (() -> Void)?
@@ -42,9 +50,11 @@ final class Workspace: ObservableObject {
 
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Software Factory", directoryHint: .isDirectory),
          draftSpecification: ((String) async throws -> AIDraft)? = nil,
+         mainQuestionGenerator: ((String) async throws -> AIQuestions)? = nil,
          followUpQuestions: ((String) async throws -> AIQuestions)? = nil) {
         self.directory = directory
         self.draftSpecification = draftSpecification
+        self.mainQuestionGenerator = mainQuestionGenerator
         self.followUpQuestions = followUpQuestions
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -106,19 +116,12 @@ final class Workspace: ObservableObject {
         save()
     }
 
-    func placeRoot(on id: UUID, x: Double, y: Double) {
-        guard let index = index(of: id), data.maps[index].idea.isEmpty else { return }
-        data.maps[index].rootX = x
-        data.maps[index].rootY = y
-        save()
-    }
-
-    func changeIdea(on id: UUID, to idea: String) {
+    func addStartingIdea(_ idea: String, to map: UUID, x: Double, y: Double) {
         let title = idea.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let index = index(of: id), data.maps[index].idea.isEmpty, !title.isEmpty else { return }
-        data.maps[index].idea = title
+        guard let index = index(of: map), !title.isEmpty else { return }
+        let id = data.maps[index].addStartingIdea(title: title, x: x, y: y)
         save()
-        mainQuestions(for: id)
+        mainQuestions(for: map, startingIdea: id)
     }
 
     private func index(of id: UUID) -> Int? { data.maps.firstIndex { $0.id == id } }
@@ -193,7 +196,8 @@ final class Workspace: ObservableObject {
                 aiTask = nil
                 aiBusy = false
                 activeFollowUp = nil
-                processFollowUps()
+                activeMainQuestions = nil
+                processQueuedRequests()
             }
             do {
                 try await action()
@@ -214,26 +218,46 @@ final class Workspace: ObservableObject {
     Mark only questions the developer must answer before drafting as required. Explain why each matters.
     """
 
-    func mainQuestions(for id: UUID) {
-        guard let index = index(of: id), data.maps[index].questions.isEmpty else { return }
-        let idea = data.maps[index].idea
-        request(retry: { [weak self] in self?.mainQuestions(for: id) }) {
-            let response = try await self.ask(
-                AIQuestions.self, prompt: """
-                Generate three to five main questions. Keep broad ideas at the level needed to draft an implementable spec.
-                Set explicitDetail to true for a branch only if the user's idea explicitly asks for details on that branch,
-                such as exact settings, edge cases, algorithms, or low-level behavior. Set branchReady to false.
-                \(self.questionShape)
-                Idea: \(idea)
-                """
-            )
-            let questions = response.questions
-            guard (3...5).contains(questions.count) else {
-                throw AppError(message: "Codex did not return three to five main questions.")
-            }
-            self.data.maps[index].questions = questions.map { $0.question() }
-            self.save()
+    func mainQuestions(for id: UUID, startingIdea: UUID) {
+        let next = MainQuestionsRequest(map: id, startingIdea: startingIdea)
+        guard activeMainQuestions != next, !mainQuestionRequests.contains(next) else { return }
+        mainQuestionRequests.append(next)
+        processQueuedRequests()
+    }
+
+    func mainQuestionsPending(for id: UUID, startingIdea: UUID) -> Bool {
+        let request = MainQuestionsRequest(map: id, startingIdea: startingIdea)
+        return activeMainQuestions == request || mainQuestionRequests.contains(request)
+    }
+
+    private func generateMainQuestions(_ next: MainQuestionsRequest, idea: StartingIdea, at index: Int) async throws {
+        let prompt = """
+        Generate three to five main questions. Keep broad ideas at the level needed to draft an implementable spec.
+        Set explicitDetail to true for a branch only if the user's idea explicitly asks for details on that branch,
+        such as exact settings, edge cases, algorithms, or low-level behavior. Set branchReady to false.
+        \(questionShape)
+        Idea: \(idea.title)
+        """
+        let response: AIQuestions
+        if let mainQuestionGenerator {
+            response = try await mainQuestionGenerator(prompt)
+        } else {
+            response = try await ask(AIQuestions.self, prompt: prompt)
         }
+        try Task.checkCancellation()
+        guard (3...5).contains(response.questions.count) else {
+            throw AppError(message: "Codex did not return three to five main questions.")
+        }
+        let source = next.startingIdea == next.map ? nil : next.startingIdea
+        let questions = response.questions.map { response in
+            var question = response.question()
+            question.startingIdea = source
+            return question
+        }
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
+            data.maps[index].questions.append(contentsOf: questions)
+        }
+        save()
     }
 
     func answer(_ question: Question, with value: String, in id: UUID) {
@@ -251,7 +275,7 @@ final class Workspace: ObservableObject {
         save()
         if current.remainingFollowUpLayers == 0 || current.exploredAnswers.contains(answer) {
             followUps.removeAll { $0.question == question.id }
-            processFollowUps()
+            processQueuedRequests()
         } else {
             enqueue(FollowUp(question: question.id, map: id, answer: answer))
         }
@@ -288,10 +312,10 @@ final class Workspace: ObservableObject {
         } else if activeFollowUp?.question != next.question || activeFollowUp?.answer != next.answer {
             followUps.append(next)
         }
-        processFollowUps()
+        processQueuedRequests()
     }
 
-    private func processFollowUps() {
+    private func processQueuedRequests() {
         guard !aiBusy else { return }
         while !followUps.isEmpty {
             let next = followUps.removeFirst()
@@ -308,12 +332,27 @@ final class Workspace: ObservableObject {
             }
             return
         }
+        while !mainQuestionRequests.isEmpty {
+            let next = mainQuestionRequests.removeFirst()
+            guard let index = index(of: next.map), !data.maps[index].hasMainQuestions(for: next.startingIdea),
+                  let idea = data.maps[index].startingIdeas.first(where: { $0.id == next.startingIdea }) else { continue }
+            activeMainQuestions = next
+            request(clearNotice: false, retry: { [weak self] in
+                self?.mainQuestions(for: next.map, startingIdea: next.startingIdea)
+            }) {
+                try await self.generateMainQuestions(next, idea: idea, at: index)
+            }
+            return
+        }
     }
 
     private func generateFollowUp(_ next: FollowUp, for node: Question, in map: DecisionMap) async throws {
         let original = data.maps.first { candidate in
             candidate.rootQuestion == nil && candidate.questions.contains { $0.id == next.question }
         } ?? map
+        let root = originalQuestion(startingFrom: node, in: original)
+        let sourceID = root.startingIdea ?? original.id
+        let sourceIdea = original.startingIdeas.first { $0.id == sourceID }?.title ?? original.idea
         let decisions = original.activeQuestions.map { question in
             "\(question.title) — \(question.answer ?? "Open")"
         }.joined(separator: "\n")
@@ -325,7 +364,7 @@ final class Workspace: ObservableObject {
         Keep broad ideas broad. Explore low-level details only when the original idea asked about those details.
         Avoid repeating questions. Set explicitDetail to false for these follow-up questions.
         \(questionShape)
-        Original idea: \(original.idea)
+        Original idea for this branch: \(sourceIdea)
         Question: \(node.title)
         Answer: \(next.answer)
         Questions and answers on active paths:
@@ -352,6 +391,16 @@ final class Workspace: ObservableObject {
         save()
     }
 
+    private func originalQuestion(startingFrom question: Question, in map: DecisionMap) -> Question {
+        var root = question
+        var seen: Set<UUID> = [root.id]
+        while let parent = root.parent, seen.insert(parent).inserted,
+              let next = map.questions.first(where: { $0.id == parent }) {
+            root = next
+        }
+        return root
+    }
+
     func draft(for id: UUID) {
         guard current?.id == id else { return }
         specificationMap = id
@@ -364,10 +413,17 @@ final class Workspace: ObservableObject {
               data.maps[index].draft == nil || data.maps[index].isDraftOutOfDate else { return }
         let map = data.maps[index]
         request(retry: { [weak self] in self?.updateDraft(for: id) }) {
-            let decisions = map.activeQuestions.map { DraftDecision(question: $0) }
+            let topics = map.startingIdeas.map { "- " + $0.title }.joined(separator: "\n")
+            let decisions = map.activeQuestions.map { question in
+                let root = self.originalQuestion(startingFrom: question, in: map)
+                let source = map.startingIdeas.first { $0.id == (root.startingIdea ?? map.id) }?.title ?? map.idea
+                return DraftDecision(question: question, startingIdea: source)
+            }
             let context = String(decoding: try JSONEncoder().encode(decisions), as: UTF8.self)
             let prompt = """
-            Draft a specification for this idea: \(map.idea)
+            Draft one shared specification for this map: \(map.idea)
+            Starting ideas:
+            \(topics)
             Use only these decisions on active paths: \(context)
             Return an object with purpose (string), requirements (array of objects with text and questions,
             an array of related question UUIDs), checks (array of strings), and proposals (array of objects
@@ -382,7 +438,8 @@ final class Workspace: ObservableObject {
                 result = try await self.ask(AIDraft.self, prompt: prompt)
             }
             try Task.checkCancellation()
-            guard self.data.maps[index].activeQuestions == map.activeQuestions else {
+            guard self.data.maps[index].startingIdeas == map.startingIdeas,
+                  self.data.maps[index].activeQuestions == map.activeQuestions else {
                 self.notice = "Answers changed while Codex was drafting. Select Draft spec or Update draft to use the new answers."
                 return
             }
@@ -538,8 +595,10 @@ private struct DraftDecision: Encodable {
     let reason: String
     let choices: [String]
     let answer: String?
+    let startingIdea: String
 
-    init(question: Question) {
+    init(question: Question, startingIdea: String) {
+        self.startingIdea = startingIdea
         id = question.id
         title = question.title
         reason = question.reason

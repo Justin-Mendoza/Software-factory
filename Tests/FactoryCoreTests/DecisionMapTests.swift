@@ -95,4 +95,30 @@ final class DecisionMapTests: XCTestCase {
         XCTAssertEqual(map.questions.first?.exploredAnswers, ["Invited users"])
         XCTAssertEqual(map.approvedSpecification?.id, spec.id)
     }
+
+    func testNewStartingIdeaPreservesExistingAnswersAndInvalidatesDraft() throws {
+        var map = DecisionMap()
+        map.idea = "Original idea"
+        map.rootX = 35
+        map.rootY = 65
+        var existing = Question(title: "Existing question", reason: "", choices: [], required: true)
+        existing.answer = "Kept"
+        map.questions = [existing]
+        var spec = Specification(purpose: "Original idea", requirements: [], checks: [], proposals: [])
+        spec.approved = true
+        map.draft = spec
+
+        let second = map.addStartingIdea(title: "Another idea", x: 400, y: 300)
+        XCTAssertEqual(map.startingIdeas.first, StartingIdea(id: map.id, title: "Original idea", x: 35, y: 65))
+        XCTAssertEqual(map.startingIdeas.last?.id, second)
+        XCTAssertEqual(map.questions.first?.answer, "Kept")
+        XCTAssertEqual(map.draft?.id, spec.id)
+        XCTAssertNil(map.approvedSpecification)
+        XCTAssertTrue(map.isDraftOutOfDate)
+        XCTAssertFalse(map.canDraft)
+
+        let restored = try JSONDecoder().decode(DecisionMap.self, from: JSONEncoder().encode(map))
+        XCTAssertEqual(restored.startingIdeas, map.startingIdeas)
+        XCTAssertTrue(restored.isDraftOutOfDate)
+    }
 }

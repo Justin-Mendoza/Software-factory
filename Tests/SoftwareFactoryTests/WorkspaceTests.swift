@@ -210,6 +210,59 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertNotNil(workspace.current?.approvedSpecification)
     }
 
+    @MainActor
+    func testStartingIdeasQueueTheirOwnQuestionsAndShareOneDraft() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        var prompts: [String] = []
+        var sharedPrompt = ""
+        let workspace = Workspace(directory: directory, draftSpecification: { prompt in
+            sharedPrompt = prompt
+            return AIDraft(purpose: "Both ideas", requirements: [.init(text: "Use both ideas", questions: [])],
+                           checks: ["Check both ideas"], proposals: [])
+        }, mainQuestionGenerator: { prompt in
+            prompts.append(prompt)
+            if prompts.count == 1 { for await _ in stream { break } }
+            let idea = prompt.contains("Idea: Second idea") ? "Second" : "First"
+            return AIQuestions(questions: (1...3).map {
+                AIQuestion(title: "\(idea) question \($0)", reason: "", choices: [], required: true)
+            }, branchReady: false)
+        }, followUpQuestions: { _ in
+            AIQuestions(questions: [], branchReady: true)
+        })
+        let id = try XCTUnwrap(workspace.current?.id)
+        workspace.addStartingIdea("First idea", to: id, x: 120, y: 300)
+        try await waitForQueue { prompts.count == 1 }
+        workspace.addStartingIdea("Second idea", to: id, x: 450, y: 85)
+        XCTAssertFalse(workspace.current?.canDraft ?? true)
+        XCTAssertEqual(workspace.current?.startingIdeas.map(\.title), ["First idea", "Second idea"])
+        XCTAssertEqual(prompts.count, 1)
+
+        gate.yield(())
+        try await waitForQueue { !workspace.aiBusy }
+        let map = try XCTUnwrap(workspace.current)
+        XCTAssertEqual(prompts.count, 2)
+        XCTAssertEqual(map.startingIdeas.map(\.x), [120, 450])
+        XCTAssertEqual(map.startingIdeas.map(\.y), [300, 85])
+        XCTAssertEqual(map.unansweredRequired, 6)
+        let second = try XCTUnwrap(map.startingIdeas.last)
+        XCTAssertEqual(map.questions.filter { $0.startingIdea == second.id }.count, 3)
+        XCTAssertEqual(Workspace(directory: directory).current?.startingIdeas, map.startingIdeas)
+
+        for question in map.activeQuestions { workspace.answer(question, with: "Selected", in: id) }
+        try await waitForQueue { !workspace.aiBusy }
+        XCTAssertTrue(workspace.current?.canDraft == true)
+        workspace.draft(for: id)
+        try await waitForQueue { !workspace.aiBusy }
+        XCTAssertEqual(workspace.current?.draft?.purpose, "Both ideas")
+        XCTAssertTrue(sharedPrompt.contains("First question 1"))
+        XCTAssertTrue(sharedPrompt.contains("Second question 1"))
+        XCTAssertTrue(sharedPrompt.contains("- First idea"))
+        XCTAssertTrue(sharedPrompt.contains("- Second idea"))
+    }
+
     private func saveFixture(_ map: DecisionMap, in directory: URL) throws {
         var data = WorkspaceData()
         data.maps = [map]
