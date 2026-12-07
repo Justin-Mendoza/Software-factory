@@ -149,7 +149,7 @@ struct FactoryWindow: View {
             Image(systemName: "exclamationmark.circle")
             Text(text).lineLimit(4).textSelection(.enabled)
             Spacer()
-            if retry { Button("Retry") { workspace.retryRequest() } }
+            if retry { Button("Retry") { workspace.retryRequest() }.disabled(workspace.aiBusy) }
             if workspace.notice != nil {
                 Button { workspace.closeNotice() } label: { Image(systemName: "xmark") }
                     .accessibilityLabel("Dismiss message")

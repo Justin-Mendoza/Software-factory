@@ -1,3 +1,4 @@
+import AppKit
 import FactoryCore
 import SwiftUI
 
@@ -146,6 +147,7 @@ private struct BranchBirth: AnimatableModifier {
 struct MapCanvas: View {
     let map: DecisionMap
     @EnvironmentObject private var workspace: Workspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pan = CGSize.zero
     @GestureState private var drag = CGSize.zero
     @State private var zoom: CGFloat = 1
@@ -170,6 +172,12 @@ struct MapCanvas: View {
                 .onChange(of: workspace.openedQuestion) { _, question in
                     centerQuestion(question, in: area.size)
                 }
+                .transaction {
+                    if reduceMotion {
+                        $0.animation = nil
+                        $0.disablesAnimations = true
+                    }
+                }
         }
     }
 
@@ -189,6 +197,18 @@ struct MapCanvas: View {
             ForEach(layout.nodes) { node in
                 questionNode(node, parent: layout.nodes.first { $0.id == node.parent })
             }
+        }
+        .background {
+            CanvasScrollRegion(excluded: layout.nodes.first(where: { $0.id == workspace.openedQuestion })
+                .map { node in
+                    let center = project(node.position)
+                    let width = node.width * scale
+                    let height = node.height * scale
+                    return CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
+                }) { delta in
+                    pan.width += delta.width
+                    pan.height += delta.height
+                }
         }
         .contentShape(Rectangle())
         .gesture(zoomGesture)
@@ -250,7 +270,7 @@ struct MapCanvas: View {
             .frame(width: node.width, height: node.height)
             .scaleEffect(scale)
             .position(project(node.position))
-            .transition(transition)
+            .transition(reduceMotion ? .identity : transition)
             .zIndex(expanded ? 1 : 0)
     }
 
@@ -272,23 +292,18 @@ struct MapCanvas: View {
     }
 
     private func connectors(_ nodes: [MapNode]) -> some View {
-        Canvas { context, _ in
-            for node in nodes where node.id != map.rootQuestion {
+        ForEach(nodes) { node in
+            if node.id != map.rootQuestion {
                 let parent = nodes.first { $0.id == node.parent }
                 let start = parent.map { CGPoint(x: $0.position.x + $0.width / 2 - 5, y: $0.position.y) }
                     ?? CGPoint(x: map.rootX + 94, y: map.rootY)
                 let end = CGPoint(x: node.position.x - node.width / 2 + 4, y: node.position.y)
-                let a = project(start)
-                let b = project(end)
-                let mid = (a.x + b.x) / 2
-                var path = Path()
-                path.move(to: a)
-                path.addCurve(to: b, control1: CGPoint(x: mid, y: a.y), control2: CGPoint(x: mid, y: b.y))
-                context.stroke(path, with: .color(FactoryColor.branchLines[node.palette]), lineWidth: 2 * scale)
+                BranchCurve(start: project(start), end: project(end))
+                    .stroke(FactoryColor.branchLines[node.palette], lineWidth: 2 * scale)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var root: some View {
@@ -362,6 +377,7 @@ private struct QuestionBlob: View {
                 Button { workspace.followLink(question.id) } label: {
                     Label(question.title, systemImage: "arrow.up.right.square")
                         .font(.headline).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Blob())
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens branch map")
@@ -375,13 +391,18 @@ private struct QuestionBlob: View {
                 } label: {
                     Text(question.title).font(.headline).multilineTextAlignment(.center).lineLimit(3)
                         .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Blob())
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(question.required ? "Required question. \(question.reason)" : "Open question")
             }
         }
         .background(fill, in: Blob())
-        .overlay { Blob().strokeBorderFallback(line.opacity(0.55)) }
+        .overlay {
+            Blob().stroke(question.required ? Color(red: 0.70, green: 0.16, blue: 0.20) : line.opacity(0.55),
+                          lineWidth: question.required ? 2 : 1)
+                .allowsHitTesting(false)
+        }
         .contentShape(Blob())
     }
 
@@ -404,11 +425,12 @@ private struct QuestionBlob: View {
                         .font(.callout).foregroundStyle(FactoryColor.secondary)
                     if let saved = question.answer {
                         Text("Answer: \(saved)").font(.callout.weight(.medium))
-                        if !question.exploredAnswers.contains(saved) {
-                            Button("Generate follow-up questions") {
+                        if let status = workspace.followUpStatus(for: question) {
+                            Text(status).font(.callout).foregroundStyle(FactoryColor.secondary)
+                        } else if !question.exploredAnswers.contains(saved) {
+                            Button("Retry follow-up questions") {
                                 workspace.retryFollowUp(question, in: map.id)
                             }
-                            .disabled(workspace.aiBusy)
                         }
                     } else if let proposal = workspace.proposal(for: question.id, in: map) {
                         Text("\(proposal.answer) · Suggested by AI").font(.callout)
@@ -417,13 +439,22 @@ private struct QuestionBlob: View {
                         Button {
                             workspace.answer(question, with: choice, in: map.id)
                         } label: {
-                            HStack {
-                                Image(systemName: question.answer == choice ? "checkmark.circle.fill" : "circle")
-                                Text(choice).multilineTextAlignment(.leading)
-                            }
+                            Text(choice)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(question.answer == choice ? FactoryColor.paper : .clear)
+                                .overlay {
+                                    Rectangle().strokeBorder(
+                                        question.answer == choice ? FactoryColor.ink : FactoryColor.secondary,
+                                        lineWidth: question.answer == choice ? 2 : 1
+                                    )
+                                }
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(workspace.aiBusy)
+                        .accessibilityAddTraits(question.answer == choice ? .isSelected : [])
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -433,7 +464,7 @@ private struct QuestionBlob: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(saveAnswer)
                 Button("Save", action: saveAnswer)
-                    .disabled(workspace.aiBusy || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if question.parent != nil, question.id != map.rootQuestion {
                 Button("Move branch to new map") { workspace.detach(question, from: map.id) }
@@ -447,11 +478,78 @@ private struct QuestionBlob: View {
 
     private var choices: [String] {
         var seen = Set<String>()
-        return (question.choices + question.exploredAnswers).filter { seen.insert($0).inserted }
+        return (question.choices + question.exploredAnswers + [question.answer].compactMap { $0 }).filter { seen.insert($0).inserted }
     }
 
     private func saveAnswer() {
         workspace.answer(question, with: answer, in: map.id)
+    }
+}
+
+private struct BranchCurve: Shape {
+    var start: CGPoint
+    var end: CGPoint
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get { .init(.init(start.x, start.y), .init(end.x, end.y)) }
+        set {
+            start = CGPoint(x: newValue.first.first, y: newValue.first.second)
+            end = CGPoint(x: newValue.second.first, y: newValue.second.second)
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let middle = (start.x + end.x) / 2
+        var path = Path()
+        path.move(to: start)
+        path.addCurve(to: end, control1: CGPoint(x: middle, y: start.y), control2: CGPoint(x: middle, y: end.y))
+        return path
+    }
+}
+
+private struct CanvasScrollRegion: NSViewRepresentable {
+    var excluded: CGRect?
+    var onScroll: (CGSize) -> Void
+
+    func makeNSView(context: Context) -> ScrollRegionView {
+        ScrollRegionView()
+    }
+
+    func updateNSView(_ view: ScrollRegionView, context: Context) {
+        view.excluded = excluded
+        view.onScroll = onScroll
+    }
+
+    static func dismantleNSView(_ view: ScrollRegionView, coordinator: ()) {
+        view.stopMonitoring()
+    }
+
+    final class ScrollRegionView: NSView {
+        var excluded: CGRect?
+        var onScroll: ((CGSize) -> Void)?
+        private var monitor: Any?
+
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(point), self.excluded?.contains(point) != true else { return event }
+                self.onScroll?(CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+                return nil
+            }
+        }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }
 

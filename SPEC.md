@@ -58,6 +58,16 @@ The map is the main area of the window. Use the first mockup as the reference fo
 
 The mockups set the visual direction. The exact color values, font, and animation duration can be set during implementation.
 
+## Canvas controls and decision queue
+
+The user approved these canvas and decision entry changes.
+
+- Pan the canvas with a two-finger scroll in either direction. Pinch to zoom. Scroll inside an open question to move through its choices.
+- Give required questions a red outline. Make the full closed blob open the question when clicked.
+- Animate changes to blobs and their connecting lines. Respect the macOS Reduce Motion setting.
+- Use outlined rectangular buttons for choices. Highlight the selected answer.
+- Save each answer immediately. Queue follow-up requests in order while Codex is busy. Use the latest choice if the developer changes a queued answer. Keep the answer and offer a retry if the request fails.
+
 ## Draft and approval
 
 - Codex chooses a small set of required questions for each map. Show which questions are required and why. The developer must answer them before **Draft spec** becomes available.
@@ -92,6 +102,8 @@ Show the board in a vertical sidebar on the right. The table gives the sections 
 - Change the settings after a build fails. Verify that a standard retry keeps the saved settings. Verify that an explicit retry with current settings uses the new choice.
 - Sign in with an eligible ChatGPT account. Verify that Codex generates questions and drafts a specification. Verify that those actions leave the local project files unchanged.
 - Cause an AI request to fail after answering questions. Verify that the app keeps the answers and offers a retry.
+- Pan with two fingers and pinch to zoom. Open a required blob by clicking its edge. Verify the red outline and rectangular choices.
+- Answer several questions while Codex loads a follow-up. Verify that each answer saves immediately and Codex processes the queue in order. Change a queued answer and verify that Codex uses the latest choice.
 - Double-click the blank canvas. Verify that the root appears at that point. Enter an idea and verify that the main questions appear to its right.
 - Add follow-up questions on two branches. Verify that each appears to the right of its parent and has a curved line to it. Pan and zoom to reach another branch. Answer the questions in either order and verify that both answers remain on the map.
 - Open a question node. Verify that it expands in place and that nearby questions stay visible. Write a custom answer and verify that the map saves it and can add a follow-up question.

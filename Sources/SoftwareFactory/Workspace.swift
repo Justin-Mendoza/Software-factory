@@ -23,6 +23,16 @@ final class Workspace: ObservableObject {
     @Published private(set) var signedIn = false
     @Published private(set) var signingIn = false
 
+    private struct FollowUp: Equatable {
+        var question: UUID
+        var map: UUID
+        var answer: String
+    }
+
+    @Published private var followUps: [FollowUp] = []
+    @Published private var activeFollowUp: FollowUp?
+    private var draftRevisions = Set<UUID>()
+    private let followUpQuestions: ((String) async throws -> [AIQuestion])?
     private var retryAI: (() -> Void)?
     private var aiTask: Task<Void, Never>?
     private var buildTasks: [UUID: Task<Void, Never>] = [:]
@@ -30,8 +40,10 @@ final class Workspace: ObservableObject {
     private var completionRequests = Set<UUID>()
     let directory: URL
 
-    init(directory: URL = URL.applicationSupportDirectory.appending(path: "Software Factory", directoryHint: .isDirectory)) {
+    init(directory: URL = URL.applicationSupportDirectory.appending(path: "Software Factory", directoryHint: .isDirectory),
+         followUpQuestions: ((String) async throws -> [AIQuestion])? = nil) {
         self.directory = directory
+        self.followUpQuestions = followUpQuestions
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appending(path: "workspace.json")
@@ -174,21 +186,24 @@ final class Workspace: ObservableObject {
         }
     }
 
-    private func request(retry: @escaping () -> Void, action: @escaping () async throws -> Void) {
+    private func request(clearNotice: Bool = true, retry: @escaping () -> Void,
+                         action: @escaping () async throws -> Void) {
         guard !aiBusy else { return }
         aiBusy = true
-        closeNotice()
+        if clearNotice { closeNotice() }
         aiTask = Task {
             defer {
                 aiTask = nil
                 aiBusy = false
+                activeFollowUp = nil
+                processFollowUps()
             }
             do {
                 try await action()
             } catch {
-                if !Task.isCancelled { await refreshLogin() }
+                if !Task.isCancelled, clearNotice { await refreshLogin() }
                 notice = error.localizedDescription
-                if retryAI == nil { retryAI = retry }
+                retryAI = retry
             }
         }
     }
@@ -220,23 +235,28 @@ final class Workspace: ObservableObject {
 
     func answer(_ question: Question, with value: String, in id: UUID) {
         let answer = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !aiBusy, !answer.isEmpty,
-              let index = index(of: id),
-              let source = data.maps[index].questions.firstIndex(where: { $0.id == question.id }),
-              data.maps[index].questions[source].answer != answer else { return }
-
+        guard !answer.isEmpty, let current = savedQuestion(question.id, in: id),
+              current.answer != answer else { return }
         let affected = affectedDrafts(for: question.id)
-        for map in data.maps.indices {
-            guard let position = data.maps[map].questions.firstIndex(where: { $0.id == question.id }) else { continue }
-            data.maps[map].questions[position].answer = answer
-            if affected.contains(data.maps[map].id) { data.maps[map].draft = nil }
+        draftRevisions.formUnion(affected)
+        withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
+            for map in data.maps.indices {
+                guard let position = data.maps[map].questions.firstIndex(where: { $0.id == question.id }) else { continue }
+                data.maps[map].questions[position].answer = answer
+                if affected.contains(data.maps[map].id) { data.maps[map].draft = nil }
+            }
         }
         save()
-        if question.exploredAnswers.contains(answer) {
-            reviseDrafts(affected)
+        if current.exploredAnswers.contains(answer) {
+            followUps.removeAll { $0.question == question.id }
+            processFollowUps()
         } else {
-            followUp(on: question.id, answer: answer, in: id, revise: affected)
+            enqueue(FollowUp(question: question.id, map: id, answer: answer))
         }
+    }
+
+    private func savedQuestion(_ id: UUID, in map: UUID) -> Question? {
+        data.maps.first { $0.id == map }?.questions.first { $0.id == id }
     }
 
     private func affectedDrafts(for question: UUID) -> [UUID] {
@@ -245,45 +265,81 @@ final class Workspace: ObservableObject {
         }.map(\.id)
     }
 
-    func retryFollowUp(_ question: Question, in id: UUID) {
-        guard let answer = question.answer, !question.exploredAnswers.contains(answer) else { return }
-        followUp(on: question.id, answer: answer, in: id, revise: [])
+    func followUpStatus(for question: Question) -> String? {
+        guard let answer = question.answer else { return nil }
+        if activeFollowUp?.question == question.id && activeFollowUp?.answer == answer { return "Loading follow-up questions…" }
+        if followUps.contains(where: { $0.question == question.id && $0.answer == answer }) { return "Follow-up queued" }
+        return nil
     }
 
-    private func followUp(on question: UUID, answer: String, in id: UUID, revise: [UUID]) {
-        guard let map = data.maps.first(where: { $0.id == id }),
-              let node = map.questions.first(where: { $0.id == question }), node.answer == answer else { return }
-        if node.exploredAnswers.contains(answer) {
-            reviseDrafts(revise)
-            return
+    func retryFollowUp(_ question: Question, in map: UUID) {
+        guard let saved = savedQuestion(question.id, in: map), let answer = saved.answer,
+              !saved.exploredAnswers.contains(answer) else { return }
+        enqueue(FollowUp(question: question.id, map: map, answer: answer))
+    }
+
+    private func enqueue(_ next: FollowUp) {
+        guard let saved = savedQuestion(next.question, in: next.map), saved.answer == next.answer,
+              !saved.exploredAnswers.contains(next.answer) else { return }
+        if let index = followUps.firstIndex(where: { $0.question == next.question }) {
+            followUps[index] = next
+        } else if activeFollowUp?.question != next.question || activeFollowUp?.answer != next.answer {
+            followUps.append(next)
         }
-        request(retry: { [weak self] in self?.followUp(on: question, answer: answer, in: id, revise: revise) }) {
-            let prompt = """
-            Generate zero to two useful follow-up questions.
-            Use an empty questions array if this decision needs no follow-up. Avoid repeating questions.
-            \(self.questionShape)
-            Idea: \(map.idea)
-            Question: \(node.title)
-            Answer: \(answer)
-            Existing questions: \(map.activeQuestions.map(\.title).joined(separator: " | "))
-            """
-            let response = try await self.ask(AIQuestions.self, prompt: prompt)
-            guard response.questions.count <= 2 else {
-                throw AppError(message: "Codex returned more than two follow-up questions.")
-            }
-            let children = response.questions.map { $0.question(parent: question, answer: answer) }
-            let revisedMaps = children.isEmpty ? revise : revise + self.affectedDrafts(for: question)
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
-                for map in self.data.maps.indices {
-                    self.data.maps[map].addFollowUps(children, to: question, for: answer)
+        processFollowUps()
+    }
+
+    private func processFollowUps() {
+        guard !aiBusy else { return }
+        while !followUps.isEmpty {
+            let next = followUps.removeFirst()
+            guard let map = data.maps.first(where: { $0.id == next.map }),
+                  let node = savedQuestion(next.question, in: next.map), node.answer == next.answer,
+                  !node.exploredAnswers.contains(next.answer) else { continue }
+            activeFollowUp = next
+            request(clearNotice: false, retry: { [weak self] in self?.enqueue(next) }) {
+                do {
+                    try await self.generateFollowUp(next, for: node, in: map)
+                } catch {
+                    if self.savedQuestion(next.question, in: next.map)?.answer == next.answer { throw error }
                 }
             }
-            self.save()
-            // Retry the draft step directly if follow-up generation already succeeded.
-            self.retryAI = { [weak self] in self?.reviseDrafts(revisedMaps) }
-            try await self.generateDrafts(revisedMaps)
-            self.retryAI = nil
+            return
         }
+        let revisions = data.maps.filter { draftRevisions.contains($0.id) && $0.canDraft }.map(\.id)
+        draftRevisions.subtract(revisions)
+        reviseDrafts(revisions, clearNotice: false)
+    }
+
+    private func generateFollowUp(_ next: FollowUp, for node: Question, in map: DecisionMap) async throws {
+        let prompt = """
+        Generate zero to two useful follow-up questions.
+        Use an empty questions array if this decision needs no follow-up. Avoid repeating questions.
+        \(questionShape)
+        Idea: \(map.idea)
+        Question: \(node.title)
+        Answer: \(next.answer)
+        Existing questions: \(map.activeQuestions.map(\.title).joined(separator: " | "))
+        """
+        let questions: [AIQuestion]
+        if let followUpQuestions {
+            questions = try await followUpQuestions(prompt)
+        } else {
+            questions = try await ask(AIQuestions.self, prompt: prompt).questions
+        }
+        try Task.checkCancellation()
+        guard savedQuestion(next.question, in: next.map)?.answer == next.answer else { return }
+        guard questions.count <= 2 else {
+            throw AppError(message: "Codex returned more than two follow-up questions.")
+        }
+        let children = questions.map { $0.question(parent: next.question, answer: next.answer) }
+        if !children.isEmpty { draftRevisions.formUnion(affectedDrafts(for: next.question)) }
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
+            for map in data.maps.indices {
+                data.maps[map].addFollowUps(children, to: next.question, for: next.answer)
+            }
+        }
+        save()
     }
 
     func draft(for id: UUID) {
@@ -293,9 +349,9 @@ final class Workspace: ObservableObject {
         reviseDrafts([id])
     }
 
-    private func reviseDrafts(_ ids: [UUID]) {
+    private func reviseDrafts(_ ids: [UUID], clearNotice: Bool = true) {
         guard !ids.isEmpty else { return }
-        request(retry: { [weak self] in self?.reviseDrafts(ids) }) {
+        request(clearNotice: clearNotice, retry: { [weak self] in self?.reviseDrafts(ids) }) {
             try await self.generateDrafts(ids)
         }
     }
@@ -316,6 +372,10 @@ final class Workspace: ObservableObject {
             Mark it important if it affects access, data, cost, or core behavior.
             """
             let result = try await ask(AIDraft.self, prompt: prompt)
+            guard data.maps[index].activeQuestions == map.activeQuestions else {
+                draftRevisions.insert(id)
+                continue
+            }
             data.maps[index].draft = try result.specification(for: map.activeQuestions)
             save()
         }
