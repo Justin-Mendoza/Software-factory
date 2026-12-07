@@ -13,6 +13,15 @@ struct BuildRunner {
     static func inspect(_ directory: URL) async throws -> Project {
         let directoryPath = try await Commands.run("git", ["rev-parse", "--show-toplevel"], in: directory)
         let raw = try await Commands.run("git", ["remote", "get-url", "origin"], in: directory)
+        let name = try repositoryName(from: raw)
+        let metadata = try await Commands.run(
+            "gh", ["repo", "view", name, "--json", "nameWithOwner,defaultBranchRef"], in: directory
+        )
+        let repository = try Commands.decode(Repository.self, from: metadata)
+        return Project(directory: directoryPath, repository: repository.nameWithOwner, base: repository.defaultBranchRef.name)
+    }
+
+    static func repositoryName(from raw: String) throws -> String {
         let remote = raw.hasPrefix("git@github.com:") ? "ssh://git@github.com/" + String(raw.dropFirst(15)) : raw
         guard let url = URL(string: remote), url.host?.lowercased() == "github.com",
               let scheme = url.scheme, ["https", "ssh"].contains(scheme) else {
@@ -23,11 +32,19 @@ struct BuildRunner {
         guard name.range(of: #"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"#, options: .regularExpression) != nil else {
             throw AppError(message: "Select a repository with an owner and repository name.")
         }
-        let metadata = try await Commands.run(
-            "gh", ["repo", "view", name, "--json", "nameWithOwner,defaultBranchRef"], in: directory
-        )
-        let repository = try Commands.decode(Repository.self, from: metadata)
-        return Project(directory: directoryPath, repository: repository.nameWithOwner, base: repository.defaultBranchRef.name)
+        return name
+    }
+
+    static func verifyPushDestination(_ project: Project, in worktree: URL) async throws {
+        let output = try await Commands.run("git", ["remote", "get-url", "--push", "--all", "origin"], in: worktree)
+        let destinations = output.split(whereSeparator: \.isNewline)
+        guard !destinations.isEmpty,
+              destinations.allSatisfy({ destination in
+                  guard let name = try? repositoryName(from: String(destination)) else { return false }
+                  return name.caseInsensitiveCompare(project.repository) == .orderedSame
+              }) else {
+            throw AppError(message: "Git origin has a push destination other than the confirmed GitHub repository.")
+        }
     }
 
     static func verify(_ project: Project) async throws {
@@ -37,6 +54,7 @@ struct BuildRunner {
             "git", ["ls-remote", "--exit-code", "origin", "refs/heads/\(project.base)"], in: repository
         )
         guard !result.isEmpty else { throw AppError(message: "The target branch does not exist on GitHub.") }
+        try await verifyPushDestination(project, in: repository)
     }
 
     @MainActor
@@ -113,6 +131,7 @@ struct BuildRunner {
                 guard project.repository == build.project.repository else {
                     throw AppError(message: "The GitHub repository changed. Check the project configuration.")
                 }
+                try await Self.verifyPushDestination(build.project, in: worktree)
                 _ = try await Commands.run("git", ["push", "origin", "HEAD:refs/heads/\(branch)"], in: worktree)
                 build.step = .pullRequest
                 update(build)

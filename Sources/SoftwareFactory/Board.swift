@@ -32,7 +32,7 @@ struct Board: View {
                     .dropDestination(for: String.self) { items, _ in
                         guard let id = items.first.flatMap(UUID.init(uuidString:)),
                               let map = workspace.data.maps.first(where: { $0.id == id }),
-                              isCreated(map), map.draft?.approved == true else { return false }
+                              isCreated(map), !workspace.aiBusy, map.approvedSpecification != nil else { return false }
                         start(id)
                         return true
                     } isTargeted: { progressTargeted = $0 }
@@ -91,7 +91,7 @@ struct Board: View {
 
     @ViewBuilder
     private func createdCard(_ map: DecisionMap) -> some View {
-        if map.draft?.approved == true {
+        if !workspace.aiBusy && map.approvedSpecification != nil {
             mapCard(map).draggable(map.id.uuidString)
                 .contextMenu { Button("Start build") { start(map.id) } }
         } else {

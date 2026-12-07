@@ -23,6 +23,7 @@ final class Workspace: ObservableObject {
     @Published private(set) var signingIn = false
 
     private var retryAI: (() -> Void)?
+    private var aiTask: Task<Void, Never>?
     private var canSave = true
     private var completionRequests = Set<UUID>()
     let directory: URL
@@ -34,6 +35,11 @@ final class Workspace: ObservableObject {
             let file = directory.appending(path: "workspace.json")
             if FileManager.default.fileExists(atPath: file.path) {
                 data = try JSONDecoder().decode(WorkspaceData.self, from: Data(contentsOf: file))
+                for index in data.maps.indices {
+                    if let draft = data.maps[index].draft, !data.maps[index].isCurrent(draft) {
+                        data.maps[index].draft = nil
+                    }
+                }
             }
         } catch {
             canSave = false
@@ -148,7 +154,8 @@ final class Workspace: ObservableObject {
         _ = try await Commands.run(
             "codex", ["exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
                       "--output-schema", schema.path, "--output-last-message", output.path, "-"], in: directory,
-            input: "Use the supplied JSON schema. Do not edit files.\n" + prompt
+            input: "Use the supplied JSON schema. Do not edit files.\n" + prompt,
+            timeout: 120
         )
         do {
             return try JSONDecoder().decode(type, from: Data(contentsOf: output))
@@ -161,16 +168,23 @@ final class Workspace: ObservableObject {
         guard !aiBusy else { return }
         aiBusy = true
         closeNotice()
-        Task {
-            defer { aiBusy = false }
+        aiTask = Task {
+            defer {
+                aiTask = nil
+                aiBusy = false
+            }
             do {
                 try await action()
             } catch {
-                await refreshLogin()
+                if !Task.isCancelled { await refreshLogin() }
                 notice = error.localizedDescription
-                retryAI = retry
+                if retryAI == nil { retryAI = retry }
             }
         }
+    }
+
+    func cancelRequest() {
+        aiTask?.cancel()
     }
 
     private let questionShape = """
@@ -248,15 +262,17 @@ final class Workspace: ObservableObject {
                 throw AppError(message: "Codex returned more than two follow-up questions.")
             }
             let children = response.questions.map { $0.question(parent: question, answer: answer) }
+            let revisedMaps = children.isEmpty ? revise : revise + self.affectedDrafts(for: question)
             withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
                 for map in self.data.maps.indices {
-                    guard let position = self.data.maps[map].questions.firstIndex(where: { $0.id == question }) else { continue }
-                    self.data.maps[map].questions[position].exploredAnswers.append(answer)
-                    self.data.maps[map].questions.append(contentsOf: children)
+                    self.data.maps[map].addFollowUps(children, to: question, for: answer)
                 }
             }
             self.save()
-            try await self.generateDrafts(revise)
+            // Retry the draft step directly if follow-up generation already succeeded.
+            self.retryAI = { [weak self] in self?.reviseDrafts(revisedMaps) }
+            try await self.generateDrafts(revisedMaps)
+            self.retryAI = nil
         }
     }
 
@@ -330,7 +346,15 @@ final class Workspace: ObservableObject {
     }
 
     func followLink(_ question: UUID) {
-        if let map = data.maps.first(where: { $0.rootQuestion == question }) { open(map.id) }
+        guard let map = data.maps.first(where: { $0.rootQuestion == question }) else { return }
+        selection = map.id
+        openedQuestion = nil
+    }
+
+    func proposal(for question: UUID, in map: DecisionMap) -> Proposal? {
+        let reviewed = reviewedBuild == nil ? reviewedMap?.draft : nil
+        return reviewed?.proposals.first { $0.question == question }
+            ?? map.draft?.proposals.first { $0.question == question }
     }
 
     func returnToParent(of question: UUID) {
@@ -359,8 +383,8 @@ final class Workspace: ObservableObject {
     }
 
     func start(map id: UUID) {
-        guard let map = data.maps.first(where: { $0.id == id }),
-              let spec = map.draft, spec.approved, let project = data.project,
+        guard !aiBusy, let map = data.maps.first(where: { $0.id == id }),
+              let spec = map.approvedSpecification, let project = data.project,
               !data.builds.contains(where: { $0.specification.id == spec.id }) else { return }
         let build = Build(map: id, idea: map.idea, specification: spec, project: project)
         data.builds.append(build)

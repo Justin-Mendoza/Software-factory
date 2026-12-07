@@ -1,3 +1,4 @@
+import Darwin
 import FactoryCore
 import Foundation
 
@@ -8,7 +9,21 @@ struct AppError: LocalizedError {
 
 enum Commands {
     static func run(_ tool: String, _ arguments: [String], in directory: URL,
-                    input: String? = nil, includeStandardError: Bool = false) async throws -> String {
+                    input: String? = nil, includeStandardError: Bool = false,
+                    timeout: TimeInterval? = nil) async throws -> String {
+        let lifetime = CommandLifetime()
+        return try await withTaskCancellationHandler {
+            try await execute(tool, arguments, in: directory, input: input,
+                              includeStandardError: includeStandardError, timeout: timeout,
+                              lifetime: lifetime)
+        } onCancel: {
+            lifetime.stop(reason: "The command was canceled.")
+        }
+    }
+
+    private static func execute(_ tool: String, _ arguments: [String], in directory: URL, input: String?,
+                                includeStandardError: Bool, timeout: TimeInterval?,
+                                lifetime: CommandLifetime) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("factory-command-\(UUID())")
@@ -45,8 +60,16 @@ enum Commands {
             }
             defer { try? inputFile?.close() }
             process.standardInput = inputFile ?? FileHandle.nullDevice
-            try process.run()
+            try lifetime.start(process)
+            let deadline = DispatchWorkItem {
+                lifetime.stop(reason: "\(tool) did not respond in time.")
+            }
+            if let timeout {
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+            }
             process.waitUntilExit()
+            deadline.cancel()
+            try lifetime.finish()
             let data = try Data(contentsOf: stdout)
             let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if process.terminationStatus != 0 || includeStandardError {
@@ -61,12 +84,49 @@ enum Commands {
     }
 
     static func isSignedInWithChatGPT(in directory: URL) async throws -> Bool {
-        let status = try await run("codex", ["login", "status"], in: directory, includeStandardError: true)
+        let status = try await run("codex", ["login", "status"], in: directory, includeStandardError: true, timeout: 15)
         return status.localizedCaseInsensitiveContains("logged in using chatgpt")
     }
 
     static func decode<T: Decodable>(_ type: T.Type, from output: String) throws -> T {
         try JSONDecoder().decode(type, from: Data(output.utf8))
+    }
+}
+
+private final class CommandLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var stopReason: String?
+
+    func start(_ process: Process) throws {
+        try lock.withLock {
+            if let stopReason { throw AppError(message: stopReason) }
+            try process.run()
+            self.process = process
+        }
+    }
+
+    func stop(reason: String) {
+        lock.withLock {
+            guard stopReason == nil else { return }
+            stopReason = reason
+            guard let process, process.isRunning else { return }
+            process.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
+                lock.withLock {
+                    if let process, process.isRunning {
+                        _ = kill(process.processIdentifier, SIGKILL)
+                    }
+                }
+            }
+        }
+    }
+
+    func finish() throws {
+        try lock.withLock {
+            process = nil
+            if let stopReason { throw AppError(message: stopReason) }
+        }
     }
 }
 

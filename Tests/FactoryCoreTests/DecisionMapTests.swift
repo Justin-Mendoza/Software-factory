@@ -56,4 +56,42 @@ final class DecisionMapTests: XCTestCase {
         XCTAssertTrue(restored.approved)
         XCTAssertTrue(restored.markdown.contains("Invited people only"))
     }
+
+    func testFollowUpRetryInvalidatesApprovedDraftOnActivePath() {
+        var map = DecisionMap()
+        var parent = Question(title: "Who can access?", reason: "Controls access.", choices: [], required: true)
+        parent.answer = "Invited users"
+        map.questions = [parent]
+        var spec = Specification(purpose: "Share files", requirements: [], checks: [], proposals: [])
+        spec.approved = true
+        map.draft = spec
+        XCTAssertEqual(map.approvedSpecification?.id, spec.id)
+
+        let child = Question(title: "When does access end?", reason: "Limits access.", choices: [], required: true,
+                             parent: parent.id, pathAnswer: "Invited users")
+        map.addFollowUps([child], to: parent.id, for: "Invited users")
+
+        XCTAssertEqual(map.activeQuestions.map(\.id), [parent.id, child.id])
+        XCTAssertNil(map.draft)
+        XCTAssertFalse(map.canDraft)
+        XCTAssertNil(map.approvedSpecification)
+
+        map.draft = spec
+        XCTAssertNil(map.approvedSpecification, "An older saved approval cannot start a build.")
+    }
+
+    func testRetryWithoutNewQuestionsKeepsApproval() {
+        var map = DecisionMap()
+        var parent = Question(title: "Who can access?", reason: "Controls access.", choices: [], required: true)
+        parent.answer = "Invited users"
+        map.questions = [parent]
+        var spec = Specification(purpose: "Share files", requirements: [], checks: [], proposals: [])
+        spec.approved = true
+        map.draft = spec
+
+        map.addFollowUps([], to: parent.id, for: "Invited users")
+
+        XCTAssertEqual(map.questions.first?.exploredAnswers, ["Invited users"])
+        XCTAssertEqual(map.approvedSpecification?.id, spec.id)
+    }
 }

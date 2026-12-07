@@ -111,6 +111,28 @@ public struct DecisionMap: Codable, Identifiable {
     public var canDraft: Bool {
         !activeQuestions.isEmpty && unansweredRequired == 0
     }
+
+    public var approvedSpecification: Specification? {
+        guard let draft, draft.approved, isCurrent(draft) else { return nil }
+        return draft
+    }
+
+    public func isCurrent(_ specification: Specification) -> Bool {
+        let active = activeQuestions
+        let unanswered = Set(active.filter { $0.answer == nil }.map(\.id))
+        return canDraft && Set(specification.proposals.map(\.question)) == unanswered
+    }
+
+    public mutating func addFollowUps(_ children: [Question], to parent: UUID, for answer: String) {
+        guard let index = questions.firstIndex(where: { $0.id == parent }),
+              !questions[index].exploredAnswers.contains(answer) else { return }
+        if !children.isEmpty && activeQuestions.contains(where: { $0.id == parent && $0.answer == answer }) {
+            draft = nil
+        }
+        questions[index].exploredAnswers.append(answer)
+        questions.append(contentsOf: children)
+    }
+
 }
 
 public struct Project: Codable, Equatable {

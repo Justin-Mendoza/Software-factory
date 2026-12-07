@@ -410,7 +410,7 @@ private struct QuestionBlob: View {
                             }
                             .disabled(workspace.aiBusy)
                         }
-                    } else if let proposal = map.draft?.proposals.first(where: { $0.question == question.id }) {
+                    } else if let proposal = workspace.proposal(for: question.id, in: map) {
                         Text("\(proposal.answer) · Suggested by AI").font(.callout)
                     }
                     ForEach(choices, id: \.self) { choice in

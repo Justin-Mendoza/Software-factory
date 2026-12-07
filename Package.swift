@@ -8,6 +8,7 @@ var targets: [Target] = [
 var products: [Product] = []
 #if os(macOS)
 targets.append(.executableTarget(name: "SoftwareFactory", dependencies: ["FactoryCore"]))
+targets.append(.testTarget(name: "SoftwareFactoryTests", dependencies: ["SoftwareFactory", "FactoryCore"]))
 products.append(.executable(name: "SoftwareFactory", targets: ["SoftwareFactory"]))
 #endif
 

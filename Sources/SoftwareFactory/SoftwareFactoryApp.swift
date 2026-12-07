@@ -98,6 +98,9 @@ struct FactoryWindow: View {
                 ProgressView().controlSize(.small)
                     .accessibilityLabel(workspace.signingIn ? "Signing in" : "Waiting for Codex")
             }
+            if workspace.aiBusy {
+                Button("Cancel request") { workspace.cancelRequest() }
+            }
             if !workspace.signedIn {
                 Button("Sign in with ChatGPT") { workspace.signIn() }.disabled(workspace.signingIn)
             } else {
