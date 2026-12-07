@@ -157,6 +157,7 @@ public struct Build: Codable, Identifiable {
     public var idea: String
     public var specification: Specification
     public var project: Project
+    public var codexSettings: CodexSettings?
     public var step = Step.prepare
     public var failure: String?
     public var number: Int?
@@ -165,10 +166,12 @@ public struct Build: Codable, Identifiable {
     public var checks: [String] = []
     public var merged = false
 
-    public init(map: UUID, idea: String, specification: Specification, project: Project) {
+    public init(map: UUID, idea: String, specification: Specification, project: Project,
+                codexSettings: CodexSettings? = nil) {
         self.map = map
         self.idea = idea
         self.specification = specification
         self.project = project
+        self.codexSettings = codexSettings
     }
 }

@@ -25,6 +25,14 @@ The first release is a macOS desktop app for one developer at a time. The Mac st
 - Use Codex to generate the main questions, follow-up questions, suggested answers, and draft specifications. Codex changes project files only during a build from an approved specification.
 - If sign-in expires or an AI request fails, show what happened. Keep the existing map and let the developer retry.
 
+## Codex settings
+
+- The user approved model and effort controls in the app. The initial settings are GPT-6.2 Sol and Low effort.
+- Let the developer enter a different model ID and choose the reasoning effort. Let them use the local Codex defaults.
+- Save the settings on the Mac. Use them for new question requests, drafts, and builds.
+- Save the model and effort with each new build. A standard retry uses the build's saved settings.
+- If Codex rejects the model or effort, show the error and keep the work. Let the developer explicitly retry a failed implementation with the current settings.
+
 ## Decision map
 
 - Start with a blank canvas. Show the instruction **Double-click to add your idea**.
@@ -79,6 +87,9 @@ Show the board in a vertical sidebar on the right. The table gives the sections 
 
 ## Acceptance checks
 
+- Open Codex settings. Verify that GPT-6.2 Sol and Low are selected initially.
+- Change the model and effort. Reopen the app and verify that the settings apply to new Codex requests.
+- Change the settings after a build fails. Verify that a standard retry keeps the saved settings. Verify that an explicit retry with current settings uses the new choice.
 - Sign in with an eligible ChatGPT account. Verify that Codex generates questions and drafts a specification. Verify that those actions leave the local project files unchanged.
 - Cause an AI request to fail after answering questions. Verify that the app keeps the answers and offers a retry.
 - Double-click the blank canvas. Verify that the root appears at that point. Enter an idea and verify that the main questions appear to its right.

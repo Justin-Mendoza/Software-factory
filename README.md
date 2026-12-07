@@ -10,6 +10,8 @@ Software Factory is a native macOS app for exploring a product idea, approving a
 - Open this checkout in Terminal and run `swift run SoftwareFactory`.
 - Select **Sign in with ChatGPT** in the app. Complete sign-in in your browser.
 
+Open **Codex settings** in the toolbar to change the model ID and reasoning effort. The app starts with `gpt-6.2-sol` and Low. Use a model ID that your local Codex CLI and account support. Leave the model blank and select **Codex default** for effort to use your CLI settings.
+
 Double-click the canvas to add an idea. Drag the canvas to pan. Pinch or use the zoom buttons to zoom. Select a question to open it. After you answer the required questions, select **Draft spec**.
 
 Select a local checkout with a GitHub `origin` before the first build. Confirm the target branch. Drag an approved specification to **In progress**. The app keeps each build in its own Git working directory. It moves the card to **Testing** when GitHub confirms the pull request. Review and merge the pull request in GitHub, then drag the card to **Complete**.

@@ -113,7 +113,11 @@ struct BuildRunner {
                 Leave the changes in this working directory. Do not push or open a pull request.
                 \(build.specification.markdown)
                 """
-                _ = try await Commands.run("codex", ["exec", "--sandbox", "workspace-write", "-"], in: worktree, input: prompt)
+                let settings = build.codexSettings ?? .cliDefaults
+                _ = try await Commands.run(
+                    "codex", ["exec"] + settings.arguments + ["--sandbox", "workspace-write", "-"],
+                    in: worktree, input: prompt
+                )
                 build.step = .commit
                 update(build)
             }

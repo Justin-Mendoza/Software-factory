@@ -51,6 +51,7 @@ enum FactoryColor {
 struct FactoryWindow: View {
     @EnvironmentObject private var workspace: Workspace
     @State private var projectSetup = false
+    @State private var codexSetup = false
     @State private var pendingBuild: UUID?
 
     var body: some View {
@@ -78,6 +79,9 @@ struct FactoryWindow: View {
         }
         .foregroundStyle(FactoryColor.ink)
         .background(FactoryColor.paper)
+        .sheet(isPresented: $codexSetup) {
+            CodexSettingsView(settings: workspace.codexSettings, onSave: workspace.setCodexSettings)
+        }
         .sheet(isPresented: $projectSetup, onDismiss: { pendingBuild = nil }) {
             ProjectSetup(project: workspace.data.project) { project in
                 workspace.setProject(project)
@@ -126,6 +130,9 @@ struct FactoryWindow: View {
                 }
                 .disabled(workspace.signingIn)
                 .fixedSize()
+            }
+            Button { codexSetup = true } label: {
+                Label("Codex settings", systemImage: "slider.horizontal.3")
             }
             Button { projectSetup = true } label: {
                 Label("Project settings", systemImage: "folder")

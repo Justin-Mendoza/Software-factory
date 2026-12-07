@@ -5,6 +5,7 @@ struct WorkspaceData: Codable {
     var maps = [DecisionMap()]
     var builds: [Build] = []
     var project: Project?
+    var codexSettings: CodexSettings?
 }
 
 // The maps share question IDs. A detached branch has one editable copy of its answers.
@@ -47,6 +48,13 @@ final class Workspace: ObservableObject {
             storageError = "Cannot open the saved workspace. \(error.localizedDescription)"
         }
         selection = data.maps.first?.id
+    }
+
+    var codexSettings: CodexSettings { data.codexSettings ?? .initial }
+
+    func setCodexSettings(_ settings: CodexSettings) {
+        data.codexSettings = settings
+        save()
     }
 
     var current: DecisionMap? { data.maps.first { $0.id == selection } }
@@ -153,8 +161,9 @@ final class Workspace: ObservableObject {
         }
         try T.schema.write(to: schema, atomically: true, encoding: .utf8)
         _ = try await Commands.run(
-            "codex", ["exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
-                      "--output-schema", schema.path, "--output-last-message", output.path, "-"], in: directory,
+            "codex", ["exec"] + codexSettings.arguments +
+                ["--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
+                 "--output-schema", schema.path, "--output-last-message", output.path, "-"], in: directory,
             input: "Use the supplied JSON schema. Do not edit files.\n" + prompt,
             timeout: 120
         )
@@ -387,7 +396,8 @@ final class Workspace: ObservableObject {
         guard !aiBusy, let map = data.maps.first(where: { $0.id == id }),
               let spec = map.approvedSpecification, let project = data.project,
               !data.builds.contains(where: { $0.specification.id == spec.id }) else { return }
-        let build = Build(map: id, idea: map.idea, specification: spec, project: project)
+        let build = Build(map: id, idea: map.idea, specification: spec, project: project,
+                          codexSettings: codexSettings)
         data.builds.append(build)
         save()
         run(build.id)
@@ -409,6 +419,19 @@ final class Workspace: ObservableObject {
             }
             await BuildRunner(directory: directory).advance(build, update: updateBuild)
         }
+    }
+
+    func canRetryWithCurrentSettings(_ build: Build) -> Bool {
+        build.step == .implement && build.failure != nil && !running.contains(build.id)
+            && (build.codexSettings ?? .cliDefaults) != codexSettings
+    }
+
+    func retryWithCurrentSettings(_ id: UUID) {
+        guard var build = data.builds.first(where: { $0.id == id }),
+              canRetryWithCurrentSettings(build) else { return }
+        build.codexSettings = codexSettings
+        updateBuild(build)
+        run(id)
     }
 
     func cancelBuild(_ id: UUID) {

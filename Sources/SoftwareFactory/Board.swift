@@ -133,6 +133,9 @@ struct Board: View {
                     Button("Cancel build") { workspace.cancelBuild(build.id) }
                 } else {
                     Button(build.failure == nil ? "Resume" : "Retry step") { workspace.run(build.id) }
+                    if workspace.canRetryWithCurrentSettings(build) {
+                        Button("Retry with current settings") { workspace.retryWithCurrentSettings(build.id) }
+                    }
                 }
             }
             if let failure = build.failure {

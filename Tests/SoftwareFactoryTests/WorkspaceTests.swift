@@ -4,6 +4,17 @@ import XCTest
 
 final class WorkspaceTests: XCTestCase {
     @MainActor
+    func testCodexSettingsPersistAfterReopeningTheWorkspace() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let workspace = Workspace(directory: directory)
+        XCTAssertEqual(workspace.codexSettings, .initial)
+        let settings = CodexSettings(model: "other-model", effort: .high)
+        workspace.setCodexSettings(settings)
+        XCTAssertEqual(Workspace(directory: directory).codexSettings, settings)
+    }
+
+    @MainActor
     func testOpeningDetachedQuestionShowsProposalFromParentDraft() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
