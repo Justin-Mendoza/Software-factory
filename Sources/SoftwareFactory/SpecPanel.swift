@@ -20,34 +20,46 @@ struct SpecPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let draft = snapshot ?? map.draft {
-                        specification(draft)
+                        specification(draft, outOfDate: snapshot == nil && map.isDraftOutOfDate)
                     } else if workspace.aiBusy {
                         Text("Generating the specification…")
                     } else {
                         Text(map.canDraft ? "Generate the specification from the active decisions." : "Answer the required questions to draft a specification.")
                             .foregroundStyle(FactoryColor.secondary)
-                        if map.canDraft { Button("Draft spec") { workspace.draft(for: map.id) } }
+                        if map.canDraft { Button("Draft spec") { workspace.updateDraft(for: map.id) } }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
             }
-            if snapshot == nil, let draft = map.draft, !draft.approved {
-                Divider()
-                Button("Approve specification") { workspace.approve(map.id) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!draft.canApprove || workspace.aiBusy)
-                    .padding(16)
+            if snapshot == nil, let draft = map.draft {
+                if map.isDraftOutOfDate {
+                    Divider()
+                    Button("Update draft") { workspace.updateDraft(for: map.id) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!map.canDraft || workspace.aiBusy)
+                        .padding(16)
+                } else if !draft.approved {
+                    Divider()
+                    Button("Approve specification") { workspace.approve(map.id) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!map.canApproveDraft || workspace.aiBusy)
+                        .padding(16)
+                }
             }
         }
         .background(FactoryColor.paper)
     }
 
     @ViewBuilder
-    private func specification(_ draft: Specification) -> some View {
-        Text(draft.approved ? "Approved spec" : "Draft")
+    private func specification(_ draft: Specification, outOfDate: Bool) -> some View {
+        Text(outOfDate ? "Out of date" : (draft.approved ? "Approved spec" : "Draft"))
             .font(.caption.weight(.semibold))
             .foregroundStyle(FactoryColor.secondary)
+        if outOfDate {
+            Text(map.canDraft ? "Update the draft to use the current answers." : "Answer the required questions, then update the draft.")
+                .font(.callout)
+        }
         VStack(alignment: .leading, spacing: 6) {
             Text("Purpose").font(.headline)
             Text(draft.purpose)
@@ -73,7 +85,7 @@ struct SpecPanel: View {
                         questionLink(proposal.question)
                         Text(proposal.answer)
                         Text("Suggested by AI").font(.caption).foregroundStyle(FactoryColor.secondary)
-                        if proposal.important {
+                        if proposal.important && !outOfDate {
                             if proposal.confirmed {
                                 Label("Confirmed", systemImage: "checkmark").font(.caption)
                             } else {

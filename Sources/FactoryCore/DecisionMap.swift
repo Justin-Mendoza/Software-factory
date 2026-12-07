@@ -10,15 +10,21 @@ public struct Question: Codable, Identifiable, Equatable {
     public var pathAnswer: String?
     public var answer: String?
     public var exploredAnswers: [String] = []
+    private var followUpLayersRemaining: Int?
+
+    public var remainingFollowUpLayers: Int {
+        followUpLayersRemaining ?? (parent == nil ? 1 : 0)
+    }
 
     public init(title: String, reason: String, choices: [String], required: Bool,
-                parent: UUID? = nil, pathAnswer: String? = nil) {
+                parent: UUID? = nil, pathAnswer: String? = nil, followUpLayersRemaining: Int? = nil) {
         self.title = title
         self.reason = reason
         self.choices = choices
         self.required = required
         self.parent = parent
         self.pathAnswer = pathAnswer
+        self.followUpLayersRemaining = followUpLayersRemaining
     }
 }
 
@@ -81,6 +87,7 @@ public struct DecisionMap: Codable, Identifiable {
     public var questions: [Question] = []
     public var detached: Set<UUID> = []
     public var draft: Specification?
+    private var draftNeedsUpdate: Bool?
     public var activeQuestions: [Question] {
         subtree(parent: rootQuestion, includeRoot: rootQuestion != nil, followLinks: true)
     }
@@ -112,22 +119,35 @@ public struct DecisionMap: Codable, Identifiable {
         !activeQuestions.isEmpty && unansweredRequired == 0
     }
 
+    public var isDraftOutOfDate: Bool {
+        guard let draft else { return false }
+        let unanswered = Set(activeQuestions.filter { $0.answer == nil }.map(\.id))
+        return draftNeedsUpdate == true || !canDraft || Set(draft.proposals.map(\.question)) != unanswered
+    }
+
+    public var canApproveDraft: Bool {
+        draft?.canApprove == true && !isDraftOutOfDate
+    }
+
     public var approvedSpecification: Specification? {
-        guard let draft, draft.approved, isCurrent(draft) else { return nil }
+        guard let draft, draft.approved, canApproveDraft else { return nil }
         return draft
     }
 
-    public func isCurrent(_ specification: Specification) -> Bool {
-        let active = activeQuestions
-        let unanswered = Set(active.filter { $0.answer == nil }.map(\.id))
-        return canDraft && Set(specification.proposals.map(\.question)) == unanswered
+    public mutating func markDraftOutOfDate() {
+        if draft != nil { draftNeedsUpdate = true }
+    }
+
+    public mutating func replaceDraft(with specification: Specification) {
+        draft = specification
+        draftNeedsUpdate = nil
     }
 
     public mutating func addFollowUps(_ children: [Question], to parent: UUID, for answer: String) {
         guard let index = questions.firstIndex(where: { $0.id == parent }),
               !questions[index].exploredAnswers.contains(answer) else { return }
         if !children.isEmpty && activeQuestions.contains(where: { $0.id == parent && $0.answer == answer }) {
-            draft = nil
+            markDraftOutOfDate()
         }
         questions[index].exploredAnswers.append(answer)
         questions.append(contentsOf: children)

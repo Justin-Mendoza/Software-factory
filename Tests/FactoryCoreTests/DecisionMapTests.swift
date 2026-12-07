@@ -72,7 +72,8 @@ final class DecisionMapTests: XCTestCase {
         map.addFollowUps([child], to: parent.id, for: "Invited users")
 
         XCTAssertEqual(map.activeQuestions.map(\.id), [parent.id, child.id])
-        XCTAssertNil(map.draft)
+        XCTAssertEqual(map.draft?.id, spec.id)
+        XCTAssertTrue(map.isDraftOutOfDate)
         XCTAssertFalse(map.canDraft)
         XCTAssertNil(map.approvedSpecification)
 

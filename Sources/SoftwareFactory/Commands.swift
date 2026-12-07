@@ -136,13 +136,16 @@ protocol CodexResponse: Decodable {
 
 struct AIQuestions: CodexResponse {
     var questions: [AIQuestion]
+    var branchReady: Bool
 
     static let schema = """
-    {"type":"object","additionalProperties":false,"required":["questions"],"properties":{
+    {"type":"object","additionalProperties":false,"required":["questions","branchReady"],"properties":{
+      "branchReady":{"type":"boolean"},
       "questions":{"type":"array","items":{"type":"object","additionalProperties":false,
-        "required":["title","reason","choices","required"],"properties":{
+        "required":["title","reason","choices","required","explicitDetail"],"properties":{
           "title":{"type":"string"},"reason":{"type":"string"},
-          "choices":{"type":"array","items":{"type":"string"}},"required":{"type":"boolean"}
+          "choices":{"type":"array","items":{"type":"string"}},"required":{"type":"boolean"},
+          "explicitDetail":{"type":"boolean"}
         }
       }}
     }}
@@ -154,10 +157,12 @@ struct AIQuestion: Decodable {
     var reason: String
     var choices: [String]
     var required: Bool
+    var explicitDetail = false
 
-    func question(parent: UUID? = nil, answer: String? = nil) -> Question {
-        Question(title: title, reason: reason, choices: choices, required: required,
-                 parent: parent, pathAnswer: answer)
+    func question(parent: Question? = nil, answer: String? = nil) -> Question {
+        let remaining = parent.map { max(0, $0.remainingFollowUpLayers - 1) } ?? (explicitDetail ? 3 : 1)
+        return Question(title: title, reason: reason, choices: choices, required: required,
+                        parent: parent?.id, pathAnswer: answer, followUpLayersRemaining: remaining)
     }
 }
 

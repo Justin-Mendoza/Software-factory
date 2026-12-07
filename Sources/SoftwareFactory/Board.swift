@@ -83,7 +83,7 @@ struct Board: View {
 
     private func isCreated(_ map: DecisionMap) -> Bool {
         guard let spec = map.draft else { return false }
-        return !workspace.data.builds.contains { $0.specification.id == spec.id }
+        return map.isDraftOutOfDate || !workspace.data.builds.contains { $0.specification.id == spec.id }
     }
 
     private func isInProgress(_ build: Build) -> Bool {
@@ -123,12 +123,12 @@ struct Board: View {
         card {
             Button(map.idea) { workspace.open(map.id, specification: true) }.buttonStyle(.plain)
                 .font(.callout.weight(.semibold))
-            Text(map.draft?.approved == true ? "Approved spec" : "Draft")
+            Text(map.isDraftOutOfDate ? "Out of date" : (map.approvedSpecification != nil ? "Approved spec" : "Draft"))
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(FactoryColor.ink)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(map.draft?.approved == true ? FactoryColor.sage : FactoryColor.lavender.opacity(0.65),
+                .background(map.approvedSpecification != nil ? FactoryColor.sage : FactoryColor.lavender.opacity(0.65),
                             in: Capsule())
         }
     }

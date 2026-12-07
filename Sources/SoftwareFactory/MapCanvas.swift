@@ -185,17 +185,14 @@ struct MapCanvas: View {
                 mapContents(layout, at: context.date)
             }
         }
-        .background {
-            CanvasScrollRegion(excluded: layout.nodes.first(where: { $0.id == workspace.openedQuestion })
-                .map { node in
-                    let center = displaced(project(node.position), by: nodeDrift(node.id, at: .now))
-                    let width = node.width * scale
-                    let height = node.height * scale
-                    return CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
-                }) { delta in
+        .overlayPreferenceValue(ChoiceScrollBounds.self) { bounds in
+            GeometryReader { geometry in
+                CanvasScrollRegion(excluded: bounds.map { geometry[$0] }) { delta in
                     pan.width += delta.width
                     pan.height += delta.height
                 }
+            }
+            .allowsHitTesting(false)
         }
         .contentShape(Rectangle())
         .gesture(zoomGesture)
@@ -399,7 +396,7 @@ struct MapCanvas: View {
                     Text("\(total - map.unansweredRequired) of \(total) required")
                         .foregroundStyle(FactoryColor.secondary)
                     Button(map.draft == nil ? "Draft spec" : "Open spec") { workspace.draft(for: map.id) }
-                        .disabled(!map.canDraft || workspace.aiBusy)
+                        .disabled(map.draft == nil && (!map.canDraft || workspace.aiBusy))
                 } else if map.rootQuestion == nil {
                     Button("Generate questions") { workspace.mainQuestions(for: map.id) }
                         .disabled(workspace.aiBusy)
@@ -498,7 +495,7 @@ private struct QuestionBlob: View {
                         Text("Answer: \(saved)").font(.callout.weight(.medium))
                         if let status = workspace.followUpStatus(for: question) {
                             Text(status).font(.callout).foregroundStyle(FactoryColor.secondary)
-                        } else if !question.exploredAnswers.contains(saved) {
+                        } else if question.remainingFollowUpLayers > 0 && !question.exploredAnswers.contains(saved) {
                             Button("Retry follow-up questions") {
                                 workspace.retryFollowUp(question, in: map.id)
                             }
@@ -530,6 +527,7 @@ private struct QuestionBlob: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .anchorPreference(key: ChoiceScrollBounds.self, value: .bounds) { $0 }
             HStack {
                 TextField("Custom answer", text: $answer)
                     .textFieldStyle(.roundedBorder)
@@ -651,6 +649,14 @@ private struct BranchCurve: Shape {
     }
 }
 
+private struct ChoiceScrollBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 private struct CanvasScrollRegion: NSViewRepresentable {
     var excluded: CGRect?
     var onScroll: (CGSize) -> Void
@@ -672,6 +678,7 @@ private struct CanvasScrollRegion: NSViewRepresentable {
         var excluded: CGRect?
         var onScroll: ((CGSize) -> Void)?
         private var monitor: Any?
+        private var gesturePansCanvas: Bool?
 
         override var isFlipped: Bool { true }
 
@@ -684,7 +691,20 @@ private struct CanvasScrollRegion: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self, let window = self.window, event.window === window else { return event }
                 let point = self.convert(event.locationInWindow, from: nil)
-                guard self.bounds.contains(point), self.excluded?.contains(point) != true else { return event }
+                let overCanvas = self.bounds.contains(point) && self.excluded?.contains(point) != true
+                let pansCanvas: Bool
+                if event.phase.isEmpty && event.momentumPhase.isEmpty {
+                    pansCanvas = overCanvas
+                } else {
+                    if event.phase.contains(.began) || self.gesturePansCanvas == nil {
+                        self.gesturePansCanvas = overCanvas
+                    }
+                    pansCanvas = self.gesturePansCanvas ?? overCanvas
+                    if event.phase.contains(.cancelled) || event.momentumPhase.contains(.ended) {
+                        self.gesturePansCanvas = nil
+                    }
+                }
+                guard pansCanvas else { return event }
                 self.onScroll?(CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
                 return nil
             }
@@ -693,6 +713,7 @@ private struct CanvasScrollRegion: NSViewRepresentable {
         func stopMonitoring() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+            gesturePansCanvas = nil
         }
     }
 }

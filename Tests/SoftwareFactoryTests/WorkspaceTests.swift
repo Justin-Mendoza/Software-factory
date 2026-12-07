@@ -60,7 +60,7 @@ final class WorkspaceTests: XCTestCase {
                 for await _ in stream { break }
                 throw AppError(message: "Test request failed.")
             }
-            return []
+            return AIQuestions(questions: [], branchReady: true)
         }
         let first = map.questions[0]
         let second = map.questions[1]
@@ -98,9 +98,10 @@ final class WorkspaceTests: XCTestCase {
             requests += 1
             if requests == 1 {
                 for await _ in stream { break }
-                return [AIQuestion(title: "Obsolete follow-up", reason: "", choices: [], required: true)]
+                return AIQuestions(questions: [AIQuestion(title: "Obsolete follow-up", reason: "", choices: [], required: true)],
+                                   branchReady: false)
             }
-            return []
+            return AIQuestions(questions: [], branchReady: true)
         }
         let question = map.questions[0]
         workspace.answer(question, with: "Old", in: map.id)
@@ -111,6 +112,108 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(requests, 2)
         XCTAssertEqual(workspace.current?.questions.count, 3)
         XCTAssertEqual(workspace.current?.questions[0].exploredAnswers, ["New"])
+    }
+
+    @MainActor
+    func testFollowUpLimitsBroadAndDetailedBranches() async throws {
+        let (directory, fixture) = try decisionQueueFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var map = fixture
+        let root = AIQuestion(title: "Main", reason: "", choices: [], required: true)
+        var detailedRoot = root
+        detailedRoot.explicitDetail = true
+        map.questions = [root.question(), detailedRoot.question()]
+        try saveFixture(map, in: directory)
+        var calls = 0
+        let workspace = Workspace(directory: directory) { _ in
+            calls += 1
+            return AIQuestions(questions: [detailedRoot], branchReady: false)
+        }
+
+        for (main, expectedLayers) in zip(map.questions, [1, 3]) {
+            var current = main
+            for remaining in stride(from: expectedLayers, through: 0, by: -1) {
+                XCTAssertEqual(current.remainingFollowUpLayers, remaining)
+                workspace.answer(current, with: "Answer", in: map.id)
+                try await waitForQueue { !workspace.aiBusy }
+                if remaining > 0 {
+                    let parent = current.id
+                    current = try XCTUnwrap(workspace.current?.questions.first { $0.parent == parent })
+                } else {
+                    XCTAssertFalse(workspace.current?.questions.contains { $0.parent == current.id } ?? true)
+                }
+            }
+        }
+        XCTAssertEqual(calls, 4)
+    }
+
+    @MainActor
+    func testReadyBranchStopsEvenIfTheResponseIncludesAQuestion() async throws {
+        let (directory, map) = try decisionQueueFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let workspace = Workspace(directory: directory) { _ in
+            AIQuestions(questions: [AIQuestion(title: "Extra detail", reason: "", choices: [], required: true)],
+                        branchReady: true)
+        }
+        workspace.answer(map.questions[0], with: "Enough detail", in: map.id)
+        try await waitForQueue { !workspace.aiBusy }
+        XCTAssertEqual(workspace.current?.questions.count, map.questions.count)
+        XCTAssertEqual(workspace.current?.questions[0].exploredAnswers, ["Enough detail"])
+    }
+
+    @MainActor
+    func testDraftChangesOnlyWhenRequestedAndDiscardsAnOutdatedResponse() async throws {
+        let (directory, fixture) = try decisionQueueFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        var map = fixture
+        var question = Question(title: "Existing question", reason: "", choices: [], required: true,
+                                followUpLayersRemaining: 0)
+        question.answer = "Original"
+        map.questions = [question]
+        var originalDraft = Specification(purpose: "Original", requirements: [], checks: [], proposals: [])
+        originalDraft.approved = true
+        map.draft = originalDraft
+        try saveFixture(map, in: directory)
+        var calls = 0
+        let workspace = Workspace(directory: directory, draftSpecification: { _ in
+            calls += 1
+            if calls == 1 { for await _ in stream { break } }
+            return AIDraft(purpose: "Updated", requirements: [.init(text: "Use the answer", questions: [question.id])],
+                           checks: ["Check the result"], proposals: [])
+        })
+
+        workspace.answer(question, with: "Changed", in: map.id)
+        XCTAssertTrue(workspace.current?.isDraftOutOfDate == true)
+        XCTAssertNil(workspace.current?.approvedSpecification)
+        XCTAssertEqual(workspace.current?.draft?.id, originalDraft.id)
+        XCTAssertTrue(Workspace(directory: directory).current?.isDraftOutOfDate == true)
+        XCTAssertEqual(calls, 0)
+
+        workspace.updateDraft(for: map.id)
+        try await waitForQueue { calls == 1 }
+        workspace.answer(question, with: "Changed again", in: map.id)
+        gate.yield(())
+        try await waitForQueue { !workspace.aiBusy }
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(workspace.current?.draft?.id, originalDraft.id)
+        XCTAssertTrue(workspace.current?.isDraftOutOfDate == true)
+
+        workspace.updateDraft(for: map.id)
+        try await waitForQueue { !workspace.aiBusy }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(workspace.current?.draft?.purpose, "Updated")
+        XCTAssertFalse(workspace.current?.isDraftOutOfDate ?? true)
+        XCTAssertNil(workspace.current?.approvedSpecification)
+        workspace.approve(map.id)
+        XCTAssertNotNil(workspace.current?.approvedSpecification)
+    }
+
+    private func saveFixture(_ map: DecisionMap, in directory: URL) throws {
+        var data = WorkspaceData()
+        data.maps = [map]
+        try JSONEncoder().encode(data).write(to: directory.appendingPathComponent("workspace.json"))
     }
 
     private func decisionQueueFixture() throws -> (URL, DecisionMap) {

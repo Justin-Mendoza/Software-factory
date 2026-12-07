@@ -64,7 +64,7 @@ The user approved idle motion for the closed blobs. Make each closed blob drift 
 
 The user approved these canvas and decision entry changes.
 
-- Pan the canvas with a two-finger scroll in either direction. Pinch to zoom. Scroll inside an open question to move through its choices.
+- Pan the canvas with a two-finger scroll in either direction. Pinch to zoom. A two-finger pan continues when the pointer crosses a blob. Start a scroll inside the choices list to move through its choices.
 - Give required questions a red outline. Make the full closed blob open the question when clicked.
 - Animate changes to blobs and their connecting lines. Respect the macOS Reduce Motion setting.
 - Use outlined rectangular buttons for choices. Highlight the selected answer.
@@ -76,9 +76,18 @@ The user approved these canvas and decision entry changes.
 - Show how many required questions the developer has answered. If a decision changes which questions apply, update the count for the active paths.
 - When the developer selects **Draft spec**, the app proposes answers for questions still open on the active paths. Show the proposed answers on the map and mark them **Suggested by AI**.
 - Ask the developer to confirm proposals that affect access, data, cost, or core behavior. Approval of the full specification also accepts the other proposals.
-- The specification uses the active paths. To change a decision, open its question from the draft and edit the answer on the map. Update the draft after the change.
+- The specification uses the active paths. To change a decision, open its question from the draft and edit the answer on the map. After a change, select **Update draft** to use the current answers.
 - The draft describes the purpose, the required behavior, and how to check that the change works. Link requirements that come from map decisions to the related questions.
 - The developer must approve the complete specification before the board can start Codex. If the developer edits an approved decision, require approval of the revised specification before it can start a build.
+
+## Branch readiness and draft updates
+
+The user approved limits on follow-up questions and manual draft updates.
+
+- Ask a follow-up only if the answer can change what gets built or how it is tested. Stop when the branch has enough information for a specification.
+- For broad ideas, allow one layer of follow-up questions below each main question. Allow up to three layers on a branch when the original idea explicitly asks for that level of detail. Moving a branch to a separate map keeps its limit.
+- Keep one current draft per map. Generate it only when the developer selects **Draft spec** or **Update draft**. Keep the previous draft visible after a change and mark it **Out of date**. Require a current approved draft before starting a build.
+- If the developer changes an active answer while Codex generates a draft, discard that response. Wait for the developer to request a new draft.
 
 ## Board and local runs
 
@@ -113,7 +122,9 @@ Show the board in a vertical sidebar on the right. The table gives the sections 
 - Change an earlier answer and then select it again. Verify that the app restores its answers. Verify that the other path does not affect the draft.
 - Move a branch to a separate map. Open it from the original map and verify that its first node is the root and its decisions are available. Return to the original map.
 - Answer the required questions and generate a draft. Verify that the map marks the proposed answers and that important proposals require confirmation.
-- Open a requirement's question from the draft. Edit the answer on the map. Verify that the revised draft reflects the change.
+- Answer a broad branch and a branch that asks for low-level detail. Verify that each stops when it is ready or reaches its limit.
+- Change an answer while a draft request runs. Verify that the app waits for another request before it generates a draft.
+- Open a requirement's question from the draft. Edit the answer on the map. Verify that the old draft stays visible and shows **Out of date**. Select **Update draft** and verify that it reflects the change.
 - Try to start an unapproved draft or a revision of an approved specification. Verify that the app requires approval. Approve the specification and drag its card to **In progress**. Verify that Codex starts in a separate Git working directory on the developer's computer.
 - Verify that a successful run opens a GitHub pull request that contains the approved specification. Verify that the card moves to **Testing** and shows the pull request link.
 - Cause the GitHub step to fail after Codex finishes. Verify that the app keeps the changes and lets the developer retry the GitHub step.

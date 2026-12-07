@@ -31,8 +31,8 @@ final class Workspace: ObservableObject {
 
     @Published private var followUps: [FollowUp] = []
     @Published private var activeFollowUp: FollowUp?
-    private var draftRevisions = Set<UUID>()
-    private let followUpQuestions: ((String) async throws -> [AIQuestion])?
+    private let followUpQuestions: ((String) async throws -> AIQuestions)?
+    private let draftSpecification: ((String) async throws -> AIDraft)?
     private var retryAI: (() -> Void)?
     private var aiTask: Task<Void, Never>?
     private var buildTasks: [UUID: Task<Void, Never>] = [:]
@@ -41,19 +41,16 @@ final class Workspace: ObservableObject {
     let directory: URL
 
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Software Factory", directoryHint: .isDirectory),
-         followUpQuestions: ((String) async throws -> [AIQuestion])? = nil) {
+         draftSpecification: ((String) async throws -> AIDraft)? = nil,
+         followUpQuestions: ((String) async throws -> AIQuestions)? = nil) {
         self.directory = directory
+        self.draftSpecification = draftSpecification
         self.followUpQuestions = followUpQuestions
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appending(path: "workspace.json")
             if FileManager.default.fileExists(atPath: file.path) {
                 data = try JSONDecoder().decode(WorkspaceData.self, from: Data(contentsOf: file))
-                for index in data.maps.indices {
-                    if let draft = data.maps[index].draft, !data.maps[index].isCurrent(draft) {
-                        data.maps[index].draft = nil
-                    }
-                }
             }
         } catch {
             canSave = false
@@ -222,7 +219,13 @@ final class Workspace: ObservableObject {
         let idea = data.maps[index].idea
         request(retry: { [weak self] in self?.mainQuestions(for: id) }) {
             let response = try await self.ask(
-                AIQuestions.self, prompt: "Generate three to five main questions for this idea. \(self.questionShape)\nIdea: \(idea)"
+                AIQuestions.self, prompt: """
+                Generate three to five main questions. Keep broad ideas at the level needed to draft an implementable spec.
+                Set explicitDetail to true for a branch only if the user's idea explicitly asks for details on that branch,
+                such as exact settings, edge cases, algorithms, or low-level behavior. Set branchReady to false.
+                \(self.questionShape)
+                Idea: \(idea)
+                """
             )
             let questions = response.questions
             guard (3...5).contains(questions.count) else {
@@ -238,16 +241,15 @@ final class Workspace: ObservableObject {
         guard !answer.isEmpty, let current = savedQuestion(question.id, in: id),
               current.answer != answer else { return }
         let affected = affectedDrafts(for: question.id)
-        draftRevisions.formUnion(affected)
         withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
             for map in data.maps.indices {
                 guard let position = data.maps[map].questions.firstIndex(where: { $0.id == question.id }) else { continue }
                 data.maps[map].questions[position].answer = answer
-                if affected.contains(data.maps[map].id) { data.maps[map].draft = nil }
+                if affected.contains(data.maps[map].id) { data.maps[map].markDraftOutOfDate() }
             }
         }
         save()
-        if current.exploredAnswers.contains(answer) {
+        if current.remainingFollowUpLayers == 0 || current.exploredAnswers.contains(answer) {
             followUps.removeAll { $0.question == question.id }
             processFollowUps()
         } else {
@@ -274,13 +276,13 @@ final class Workspace: ObservableObject {
 
     func retryFollowUp(_ question: Question, in map: UUID) {
         guard let saved = savedQuestion(question.id, in: map), let answer = saved.answer,
-              !saved.exploredAnswers.contains(answer) else { return }
+              saved.remainingFollowUpLayers > 0, !saved.exploredAnswers.contains(answer) else { return }
         enqueue(FollowUp(question: question.id, map: map, answer: answer))
     }
 
     private func enqueue(_ next: FollowUp) {
         guard let saved = savedQuestion(next.question, in: next.map), saved.answer == next.answer,
-              !saved.exploredAnswers.contains(next.answer) else { return }
+              saved.remainingFollowUpLayers > 0, !saved.exploredAnswers.contains(next.answer) else { return }
         if let index = followUps.firstIndex(where: { $0.question == next.question }) {
             followUps[index] = next
         } else if activeFollowUp?.question != next.question || activeFollowUp?.answer != next.answer {
@@ -295,7 +297,7 @@ final class Workspace: ObservableObject {
             let next = followUps.removeFirst()
             guard let map = data.maps.first(where: { $0.id == next.map }),
                   let node = savedQuestion(next.question, in: next.map), node.answer == next.answer,
-                  !node.exploredAnswers.contains(next.answer) else { continue }
+                  node.remainingFollowUpLayers > 0, !node.exploredAnswers.contains(next.answer) else { continue }
             activeFollowUp = next
             request(clearNotice: false, retry: { [weak self] in self?.enqueue(next) }) {
                 do {
@@ -306,34 +308,42 @@ final class Workspace: ObservableObject {
             }
             return
         }
-        let revisions = data.maps.filter { draftRevisions.contains($0.id) && $0.canDraft }.map(\.id)
-        draftRevisions.subtract(revisions)
-        reviseDrafts(revisions, clearNotice: false)
     }
 
     private func generateFollowUp(_ next: FollowUp, for node: Question, in map: DecisionMap) async throws {
+        let original = data.maps.first { candidate in
+            candidate.rootQuestion == nil && candidate.questions.contains { $0.id == next.question }
+        } ?? map
+        let decisions = original.activeQuestions.map { question in
+            "\(question.title) — \(question.answer ?? "Open")"
+        }.joined(separator: "\n")
         let prompt = """
-        Generate zero to two useful follow-up questions.
-        Use an empty questions array if this decision needs no follow-up. Avoid repeating questions.
+        Decide if this branch has enough information to draft the specification.
+        Use a follow-up only when different answers would change what gets built or how it is tested.
+        If there is no such gap, set branchReady to true and return an empty questions array.
+        Otherwise set branchReady to false and ask at most two questions about the most important gaps.
+        Keep broad ideas broad. Explore low-level details only when the original idea asked about those details.
+        Avoid repeating questions. Set explicitDetail to false for these follow-up questions.
         \(questionShape)
-        Idea: \(map.idea)
+        Original idea: \(original.idea)
         Question: \(node.title)
         Answer: \(next.answer)
-        Existing questions: \(map.activeQuestions.map(\.title).joined(separator: " | "))
+        Questions and answers on active paths:
+        \(decisions)
         """
-        let questions: [AIQuestion]
+        let response: AIQuestions
         if let followUpQuestions {
-            questions = try await followUpQuestions(prompt)
+            response = try await followUpQuestions(prompt)
         } else {
-            questions = try await ask(AIQuestions.self, prompt: prompt).questions
+            response = try await ask(AIQuestions.self, prompt: prompt)
         }
         try Task.checkCancellation()
         guard savedQuestion(next.question, in: next.map)?.answer == next.answer else { return }
+        let questions = response.branchReady ? [] : response.questions
         guard questions.count <= 2 else {
             throw AppError(message: "Codex returned more than two follow-up questions.")
         }
-        let children = questions.map { $0.question(parent: next.question, answer: next.answer) }
-        if !children.isEmpty { draftRevisions.formUnion(affectedDrafts(for: next.question)) }
+        let children = questions.map { $0.question(parent: node, answer: next.answer) }
         withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
             for map in data.maps.indices {
                 data.maps[map].addFollowUps(children, to: next.question, for: next.answer)
@@ -346,20 +356,14 @@ final class Workspace: ObservableObject {
         guard current?.id == id else { return }
         specificationMap = id
         displayedBuild = nil
-        reviseDrafts([id])
+        if current?.draft == nil { updateDraft(for: id) }
     }
 
-    private func reviseDrafts(_ ids: [UUID], clearNotice: Bool = true) {
-        guard !ids.isEmpty else { return }
-        request(clearNotice: clearNotice, retry: { [weak self] in self?.reviseDrafts(ids) }) {
-            try await self.generateDrafts(ids)
-        }
-    }
-
-    private func generateDrafts(_ ids: [UUID]) async throws {
-        for id in ids {
-            guard let index = index(of: id), data.maps[index].canDraft, data.maps[index].draft == nil else { continue }
-            let map = data.maps[index]
+    func updateDraft(for id: UUID) {
+        guard let index = index(of: id), data.maps[index].canDraft,
+              data.maps[index].draft == nil || data.maps[index].isDraftOutOfDate else { return }
+        let map = data.maps[index]
+        request(retry: { [weak self] in self?.updateDraft(for: id) }) {
             let decisions = map.activeQuestions.map { DraftDecision(question: $0) }
             let context = String(decoding: try JSONEncoder().encode(decisions), as: UTF8.self)
             let prompt = """
@@ -371,26 +375,31 @@ final class Workspace: ObservableObject {
             Include one proposal per unanswered question and none for answered questions.
             Mark it important if it affects access, data, cost, or core behavior.
             """
-            let result = try await ask(AIDraft.self, prompt: prompt)
-            guard data.maps[index].activeQuestions == map.activeQuestions else {
-                draftRevisions.insert(id)
-                continue
+            let result: AIDraft
+            if let draftSpecification = self.draftSpecification {
+                result = try await draftSpecification(prompt)
+            } else {
+                result = try await self.ask(AIDraft.self, prompt: prompt)
             }
-            data.maps[index].draft = try result.specification(for: map.activeQuestions)
-            save()
+            try Task.checkCancellation()
+            guard self.data.maps[index].activeQuestions == map.activeQuestions else {
+                self.notice = "Answers changed while Codex was drafting. Select Draft spec or Update draft to use the new answers."
+                return
+            }
+            self.data.maps[index].replaceDraft(with: try result.specification(for: map.activeQuestions))
+            self.save()
         }
     }
 
     func confirm(_ question: UUID, in id: UUID) {
-        guard let map = index(of: id),
+        guard let map = index(of: id), !data.maps[map].isDraftOutOfDate,
               let proposal = data.maps[map].draft?.proposals.firstIndex(where: { $0.question == question }) else { return }
         data.maps[map].draft?.proposals[proposal].confirmed = true
         save()
     }
 
     func approve(_ id: UUID) {
-        guard !aiBusy, let index = index(of: id), data.maps[index].canDraft,
-              data.maps[index].draft?.canApprove == true else { return }
+        guard !aiBusy, let index = index(of: id), data.maps[index].canApproveDraft else { return }
         data.maps[index].draft?.approved = true
         save()
     }
@@ -422,9 +431,10 @@ final class Workspace: ObservableObject {
     }
 
     func proposal(for question: UUID, in map: DecisionMap) -> Proposal? {
-        let reviewed = reviewedBuild == nil ? reviewedMap?.draft : nil
+        let reviewed = reviewedBuild == nil && reviewedMap?.isDraftOutOfDate == false ? reviewedMap?.draft : nil
+        let current = map.isDraftOutOfDate ? nil : map.draft
         return reviewed?.proposals.first { $0.question == question }
-            ?? map.draft?.proposals.first { $0.question == question }
+            ?? current?.proposals.first { $0.question == question }
     }
 
     func returnToParent(of question: UUID) {
