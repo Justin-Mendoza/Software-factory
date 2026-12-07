@@ -28,8 +28,8 @@ final class Workspace: ObservableObject {
     private var completionRequests = Set<UUID>()
     let directory: URL
 
-    init() {
-        directory = URL.applicationSupportDirectory.appending(path: "Software Factory", directoryHint: .isDirectory)
+    init(directory: URL = URL.applicationSupportDirectory.appending(path: "Software Factory", directoryHint: .isDirectory)) {
+        self.directory = directory
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appending(path: "workspace.json")
