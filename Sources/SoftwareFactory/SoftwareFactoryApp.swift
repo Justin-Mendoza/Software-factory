@@ -101,9 +101,15 @@ struct FactoryWindow: View {
             if !workspace.signedIn {
                 Button("Sign in with ChatGPT") { workspace.signIn() }.disabled(workspace.signingIn)
             } else {
-                Label("ChatGPT connected", systemImage: "checkmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(FactoryColor.secondary)
+                Menu {
+                    Button("Sign in again") { workspace.signIn() }
+                    Button("Check sign-in status") { Task { await workspace.refreshLogin() } }
+                } label: {
+                    Label("ChatGPT connected", systemImage: "checkmark.circle")
+                        .font(.caption)
+                }
+                .disabled(workspace.signingIn)
+                .fixedSize()
             }
             Button { projectSetup = true } label: {
                 Label("Project settings", systemImage: "folder")

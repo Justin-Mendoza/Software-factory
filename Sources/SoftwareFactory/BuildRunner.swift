@@ -160,7 +160,7 @@ struct BuildRunner {
         build.url = pullRequest.url
         build.merged = pullRequest.state == "MERGED"
         switch pullRequest.reviewDecision {
-        case "CHANGES_REQUESTED": build.review = "Review requested changes"
+        case "CHANGES_REQUESTED": build.review = "Review requested"
         case "APPROVED": build.review = "Review approved"
         default: build.review = "Awaiting review"
         }

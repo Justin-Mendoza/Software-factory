@@ -11,15 +11,18 @@ enum Commands {
                     input: String? = nil, includeStandardError: Bool = false) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
-            let output = Pipe()
-            // Keep stderr separate from JSON output.
-            let errors = FileManager.default.temporaryDirectory.appendingPathComponent("factory-command-\(UUID()).log")
-            guard FileManager.default.createFile(atPath: errors.path, contents: nil,
-                                                 attributes: [.posixPermissions: 0o600]) else {
-                throw AppError(message: "Cannot create a temporary command log.")
-            }
-            defer { try? FileManager.default.removeItem(at: errors) }
-            let errorFile = try FileHandle(forWritingTo: errors)
+            let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("factory-command-\(UUID())")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let stdout = scratch.appendingPathComponent("stdout")
+            let stderr = scratch.appendingPathComponent("stderr")
+            let stdin = scratch.appendingPathComponent("stdin")
+            try Data().write(to: stdout)
+            try Data().write(to: stderr)
+            let outputFile = try FileHandle(forWritingTo: stdout)
+            defer { try? outputFile.close() }
+            let errorFile = try FileHandle(forWritingTo: stderr)
             defer { try? errorFile.close() }
             var environment = ProcessInfo.processInfo.environment
             let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -31,29 +34,23 @@ enum Commands {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = [tool] + arguments
             process.currentDirectoryURL = directory
-            process.standardOutput = output
+            process.standardOutput = outputFile
             process.standardError = errorFile
             let inputFile: FileHandle?
-            let inputURL = errors.appendingPathExtension("stdin")
-            defer { try? FileManager.default.removeItem(at: inputURL) }
             if let input {
-                guard FileManager.default.createFile(atPath: inputURL.path, contents: Data(input.utf8),
-                                                     attributes: [.posixPermissions: 0o600]) else {
-                    throw AppError(message: "Cannot create a temporary command input file.")
-                }
-                inputFile = try FileHandle(forReadingFrom: inputURL)
-                try FileManager.default.removeItem(at: inputURL)
+                try Data(input.utf8).write(to: stdin)
+                inputFile = try FileHandle(forReadingFrom: stdin)
             } else {
                 inputFile = nil
             }
             defer { try? inputFile?.close() }
             process.standardInput = inputFile ?? FileHandle.nullDevice
             try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
+            let data = try Data(contentsOf: stdout)
             let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if process.terminationStatus != 0 || includeStandardError {
-                let errorData = try Data(contentsOf: errors)
+                let errorData = try Data(contentsOf: stderr)
                 let details = String(decoding: errorData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 if process.terminationStatus == 0 { return [result, details].joined(separator: "\n") }
                 let summary = details.isEmpty ? result : details
@@ -73,6 +70,25 @@ enum Commands {
     }
 }
 
+protocol CodexResponse: Decodable {
+    static var schema: String { get }
+}
+
+struct AIQuestions: CodexResponse {
+    var questions: [AIQuestion]
+
+    static let schema = """
+    {"type":"object","additionalProperties":false,"required":["questions"],"properties":{
+      "questions":{"type":"array","items":{"type":"object","additionalProperties":false,
+        "required":["title","reason","choices","required"],"properties":{
+          "title":{"type":"string"},"reason":{"type":"string"},
+          "choices":{"type":"array","items":{"type":"string"}},"required":{"type":"boolean"}
+        }
+      }}
+    }}
+    """
+}
+
 struct AIQuestion: Decodable {
     var title: String
     var reason: String
@@ -85,7 +101,24 @@ struct AIQuestion: Decodable {
     }
 }
 
-struct AIDraft: Decodable {
+struct AIDraft: CodexResponse {
+    static let schema = """
+    {"type":"object","additionalProperties":false,"required":["purpose","requirements","checks","proposals"],"properties":{
+      "purpose":{"type":"string"},
+      "requirements":{"type":"array","items":{"type":"object","additionalProperties":false,
+        "required":["text","questions"],"properties":{
+          "text":{"type":"string"},"questions":{"type":"array","items":{"type":"string"}}
+        }
+      }},
+      "checks":{"type":"array","items":{"type":"string"}},
+      "proposals":{"type":"array","items":{"type":"object","additionalProperties":false,
+        "required":["question","answer","important"],"properties":{
+          "question":{"type":"string"},"answer":{"type":"string"},"important":{"type":"boolean"}
+        }
+      }}
+    }}
+    """
+
     struct Item: Decodable {
         var text: String
         var questions: [UUID]

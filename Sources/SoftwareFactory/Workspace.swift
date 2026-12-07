@@ -133,16 +133,22 @@ final class Workspace: ObservableObject {
         }
     }
 
-    private func ask<T: Decodable>(_ type: T.Type, prompt: String) async throws -> T {
-        let output = directory.appending(path: "answer-\(UUID()).json")
-        defer { try? FileManager.default.removeItem(at: output) }
+    private func ask<T: CodexResponse>(_ type: T.Type, prompt: String) async throws -> T {
+        let id = UUID()
+        let output = directory.appending(path: "answer-\(id).json")
+        let schema = directory.appending(path: "schema-\(id).json")
+        defer {
+            try? FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: schema)
+        }
         guard try await Commands.isSignedInWithChatGPT(in: directory) else {
             throw AppError(message: "Sign in with ChatGPT to use Codex.")
         }
+        try T.schema.write(to: schema, atomically: true, encoding: .utf8)
         _ = try await Commands.run(
             "codex", ["exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
-                      "--output-last-message", output.path, "-"], in: directory,
-            input: "Return only a JSON object or array as requested. Do not use markdown fences. Do not edit files.\n" + prompt
+                      "--output-schema", schema.path, "--output-last-message", output.path, "-"], in: directory,
+            input: "Use the supplied JSON schema. Do not edit files.\n" + prompt
         )
         do {
             return try JSONDecoder().decode(type, from: Data(contentsOf: output))
@@ -176,10 +182,13 @@ final class Workspace: ObservableObject {
         guard let index = index(of: id), data.maps[index].questions.isEmpty else { return }
         let idea = data.maps[index].idea
         request(retry: { [weak self] in self?.mainQuestions(for: id) }) {
-            let questions = try await self.ask(
-                [AIQuestion].self, prompt: "Generate three to five main questions for this idea. \(self.questionShape)\nIdea: \(idea)"
+            let response = try await self.ask(
+                AIQuestions.self, prompt: "Generate three to five main questions for this idea. \(self.questionShape)\nIdea: \(idea)"
             )
-            guard !questions.isEmpty else { throw AppError(message: "Codex did not return any main questions.") }
+            let questions = response.questions
+            guard (3...5).contains(questions.count) else {
+                throw AppError(message: "Codex did not return three to five main questions.")
+            }
             self.data.maps[index].questions = questions.map { $0.question() }
             self.save()
         }
@@ -226,16 +235,19 @@ final class Workspace: ObservableObject {
         }
         request(retry: { [weak self] in self?.followUp(on: question, answer: answer, in: id, revise: revise) }) {
             let prompt = """
-            Generate zero to two useful follow-up questions as a JSON array.
-            Return [] if this decision needs no follow-up. Avoid repeating existing questions.
+            Generate zero to two useful follow-up questions.
+            Use an empty questions array if this decision needs no follow-up. Avoid repeating questions.
             \(self.questionShape)
             Idea: \(map.idea)
             Question: \(node.title)
             Answer: \(answer)
             Existing questions: \(map.activeQuestions.map(\.title).joined(separator: " | "))
             """
-            let response = try await self.ask([AIQuestion].self, prompt: prompt)
-            let children = response.map { $0.question(parent: question, answer: answer) }
+            let response = try await self.ask(AIQuestions.self, prompt: prompt)
+            guard response.questions.count <= 2 else {
+                throw AppError(message: "Codex returned more than two follow-up questions.")
+            }
+            let children = response.questions.map { $0.question(parent: question, answer: answer) }
             withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
                 for map in self.data.maps.indices {
                     guard let position = self.data.maps[map].questions.firstIndex(where: { $0.id == question }) else { continue }
@@ -266,7 +278,8 @@ final class Workspace: ObservableObject {
         for id in ids {
             guard let index = index(of: id), data.maps[index].canDraft, data.maps[index].draft == nil else { continue }
             let map = data.maps[index]
-            let context = String(decoding: try JSONEncoder().encode(map.activeQuestions), as: UTF8.self)
+            let decisions = map.activeQuestions.map { DraftDecision(question: $0) }
+            let context = String(decoding: try JSONEncoder().encode(decisions), as: UTF8.self)
             let prompt = """
             Draft a specification for this idea: \(map.idea)
             Use only these decisions on active paths: \(context)
@@ -391,5 +404,21 @@ final class Workspace: ObservableObject {
             }
             updateBuild(build)
         }
+    }
+}
+
+private struct DraftDecision: Encodable {
+    let id: UUID
+    let title: String
+    let reason: String
+    let choices: [String]
+    let answer: String?
+
+    init(question: Question) {
+        id = question.id
+        title = question.title
+        reason = question.reason
+        choices = question.choices
+        answer = question.answer
     }
 }

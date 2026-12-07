@@ -103,6 +103,46 @@ private struct Blob: Shape {
     }
 }
 
+private struct BranchBirth: AnimatableModifier {
+    var progress: CGFloat
+    let offset: CGSize
+    let fill: Color
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let distance = hypot(offset.width, offset.height)
+        let remaining = max(0, min(1, 1 - progress))
+        let traveled = 1 - remaining
+        let thickness = min(24, distance * traveled * 0.14) * remaining
+        return content
+            .background {
+                if distance > 0 && thickness > 0 {
+                    GeometryReader { shape in
+                        let end = CGPoint(x: shape.size.width / 2, y: shape.size.height / 2)
+                        let start = CGPoint(x: end.x + offset.width * traveled, y: end.y + offset.height * traveled)
+                        Path { path in
+                            let normal = CGVector(dx: -offset.height / distance, dy: offset.width / distance)
+                            path.move(to: CGPoint(x: start.x + normal.dx * thickness, y: start.y + normal.dy * thickness))
+                            path.addQuadCurve(to: end, control: CGPoint(x: (start.x + end.x) / 2, y: start.y))
+                            path.addQuadCurve(
+                                to: CGPoint(x: start.x - normal.dx * thickness, y: start.y - normal.dy * thickness),
+                                control: CGPoint(x: (start.x + end.x) / 2, y: end.y)
+                            )
+                            path.closeSubpath()
+                        }
+                        .fill(fill)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .offset(x: offset.width * remaining, y: offset.height * remaining)
+    }
+}
+
 struct MapCanvas: View {
     let map: DecisionMap
     @EnvironmentObject private var workspace: Workspace
@@ -200,12 +240,17 @@ struct MapCanvas: View {
         let y = parent?.position.y ?? CGFloat(map.rootY)
         let offset = CGSize(width: (x - node.position.x) * scale, height: (y - node.position.y) * scale)
         let expanded = workspace.openedQuestion == node.id
+        let fill = FactoryColor.branchFills[node.palette]
+        let transition = AnyTransition.modifier(
+            active: BranchBirth(progress: 0, offset: offset, fill: fill),
+            identity: BranchBirth(progress: 1, offset: offset, fill: fill)
+        )
         return QuestionBlob(question: node.question, map: map, expanded: expanded,
-                            fill: FactoryColor.branchFills[node.palette], line: FactoryColor.branchLines[node.palette])
+                            fill: fill, line: FactoryColor.branchLines[node.palette])
             .frame(width: node.width, height: node.height)
             .scaleEffect(scale)
             .position(project(node.position))
-            .transition(.offset(offset).combined(with: .scale(scale: 0.55)).combined(with: .opacity))
+            .transition(transition)
             .zIndex(expanded ? 1 : 0)
     }
 
