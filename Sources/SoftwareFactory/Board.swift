@@ -4,7 +4,6 @@ import SwiftUI
 
 struct Board: View {
     let start: (UUID) -> Void
-    let showBuild: (Build) -> Void
     @EnvironmentObject private var workspace: Workspace
     @State private var completeExpanded = false
     @State private var progressTargeted = false
@@ -112,8 +111,7 @@ struct Board: View {
     private func buildCard(_ build: Build) -> some View {
         card {
             Button(build.idea) {
-                workspace.open(build.map)
-                showBuild(build)
+                workspace.openBuild(build)
             }
             .buttonStyle(.plain)
             .font(.callout.weight(.semibold))

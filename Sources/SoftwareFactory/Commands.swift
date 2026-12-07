@@ -8,13 +8,12 @@ struct AppError: LocalizedError {
 
 enum Commands {
     static func run(_ tool: String, _ arguments: [String], in directory: URL,
-                    input: String? = nil) async throws -> String {
+                    input: String? = nil, includeStandardError: Bool = false) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             let output = Pipe()
-            let log = directory.appendingPathComponent(".factory-command-\(UUID()).log")
-            // Keep stderr separate so JSON from GitHub and Codex remains parseable.
-            let errors = FileManager.default.temporaryDirectory.appendingPathComponent(log.lastPathComponent)
+            // Keep stderr separate from JSON output.
+            let errors = FileManager.default.temporaryDirectory.appendingPathComponent("factory-command-\(UUID()).log")
             guard FileManager.default.createFile(atPath: errors.path, contents: nil,
                                                  attributes: [.posixPermissions: 0o600]) else {
                 throw AppError(message: "Cannot create a temporary command log.")
@@ -36,6 +35,7 @@ enum Commands {
             process.standardError = errorFile
             let inputFile: FileHandle?
             let inputURL = errors.appendingPathExtension("stdin")
+            defer { try? FileManager.default.removeItem(at: inputURL) }
             if let input {
                 guard FileManager.default.createFile(atPath: inputURL.path, contents: Data(input.utf8),
                                                      attributes: [.posixPermissions: 0o600]) else {
@@ -52,14 +52,20 @@ enum Commands {
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if process.terminationStatus != 0 {
+            if process.terminationStatus != 0 || includeStandardError {
                 let errorData = try Data(contentsOf: errors)
                 let details = String(decoding: errorData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if process.terminationStatus == 0 { return [result, details].joined(separator: "\n") }
                 let summary = details.isEmpty ? result : details
                 throw AppError(message: "\(tool) exited with status \(process.terminationStatus). \(summary.suffix(1800))")
             }
             return result
         }.value
+    }
+
+    static func isSignedInWithChatGPT(in directory: URL) async throws -> Bool {
+        let status = try await run("codex", ["login", "status"], in: directory, includeStandardError: true)
+        return status.localizedCaseInsensitiveContains("logged in using chatgpt")
     }
 
     static func decode<T: Decodable>(_ type: T.Type, from output: String) throws -> T {

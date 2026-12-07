@@ -1,11 +1,23 @@
 name: macOS build and tests
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   test:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - run: swift build
+      - uses: actions/checkout@v5
+      - name: Build the app
+        shell: bash
+        run: |
+          if swift build 2>&1 | tee "$RUNNER_TEMP/swift-build.log"; then
+            exit 0
+          fi
+          while IFS= read -r line; do
+            printf '::error::%s\n' "${line//%/%25}"
+          done < <(awk '/error:|warning:/{if (!seen[$0]++) print}' "$RUNNER_TEMP/swift-build.log" | head -30)
+          exit 1
       - run: swift test

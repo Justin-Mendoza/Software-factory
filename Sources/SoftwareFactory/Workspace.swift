@@ -13,7 +13,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var data = WorkspaceData()
     @Published var selection: UUID?
     @Published var openedQuestion: UUID?
-    @Published var showSpec = false
+    @Published private(set) var specificationMap: UUID?
+    @Published private(set) var displayedBuild: UUID?
     @Published private(set) var aiBusy = false
     @Published private(set) var running = Set<UUID>()
     @Published var notice: String?
@@ -23,6 +24,7 @@ final class Workspace: ObservableObject {
 
     private var retryAI: (() -> Void)?
     private var canSave = true
+    private var completionRequests = Set<UUID>()
     let directory: URL
 
     init() {
@@ -42,6 +44,8 @@ final class Workspace: ObservableObject {
 
     var current: DecisionMap? { data.maps.first { $0.id == selection } }
     var hasRetry: Bool { retryAI != nil }
+    var reviewedMap: DecisionMap? { data.maps.first { $0.id == specificationMap } }
+    var reviewedBuild: Build? { data.builds.first { $0.id == displayedBuild } }
 
     func save() {
         guard canSave else { return }
@@ -57,7 +61,18 @@ final class Workspace: ObservableObject {
     func open(_ id: UUID, specification: Bool = false, question: UUID? = nil) {
         selection = id
         openedQuestion = question
-        showSpec = specification
+        specificationMap = specification ? id : nil
+        displayedBuild = nil
+    }
+
+    func openBuild(_ build: Build) {
+        open(build.map, specification: true)
+        displayedBuild = build.id
+    }
+
+    func closeSpecification() {
+        specificationMap = nil
+        displayedBuild = nil
     }
 
     func newMap() {
@@ -97,8 +112,7 @@ final class Workspace: ObservableObject {
 
     func refreshLogin() async {
         do {
-            let status = try await Commands.run("codex", ["login", "status"], in: directory)
-            signedIn = status.localizedCaseInsensitiveContains("chatgpt")
+            signedIn = try await Commands.isSignedInWithChatGPT(in: directory)
         } catch {
             signedIn = false
         }
@@ -122,8 +136,7 @@ final class Workspace: ObservableObject {
     private func ask<T: Decodable>(_ type: T.Type, prompt: String) async throws -> T {
         let output = directory.appending(path: "answer-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: output) }
-        let status = try await Commands.run("codex", ["login", "status"], in: directory)
-        guard status.localizedCaseInsensitiveContains("chatgpt") else {
+        guard try await Commands.isSignedInWithChatGPT(in: directory) else {
             throw AppError(message: "Sign in with ChatGPT to use Codex.")
         }
         _ = try await Commands.run(
@@ -202,6 +215,10 @@ final class Workspace: ObservableObject {
     private func followUp(on question: UUID, answer: String, in id: UUID, revise: [UUID]) {
         guard let map = data.maps.first(where: { $0.id == id }),
               let node = map.questions.first(where: { $0.id == question }), node.answer == answer else { return }
+        if node.exploredAnswers.contains(answer) {
+            reviseDrafts(revise)
+            return
+        }
         request(retry: { [weak self] in self?.followUp(on: question, answer: answer, in: id, revise: revise) }) {
             let prompt = """
             Generate zero to two useful follow-up questions as a JSON array.
@@ -228,7 +245,8 @@ final class Workspace: ObservableObject {
 
     func draft(for id: UUID) {
         guard current?.id == id else { return }
-        showSpec = true
+        specificationMap = id
+        displayedBuild = nil
         reviseDrafts([id])
     }
 
@@ -298,18 +316,22 @@ final class Workspace: ObservableObject {
     }
 
     func returnToParent(of question: UUID) {
-        if let map = data.maps.first(where: { $0.detached.contains(question) && $0.visibleQuestions.contains { $0.id == question } }) {
-            open(map.id, question: question)
-        }
+        let parents = data.maps.filter { $0.detached.contains(question) }
+        let visibleParent = parents.first { $0.visibleQuestions.contains { $0.id == question } }
+        guard let map = visibleParent ?? parents.last else { return }
+        selection = map.id
+        openedQuestion = nil
     }
 
     func reveal(_ question: UUID, in map: DecisionMap) {
         if map.visibleQuestions.contains(where: { $0.id == question }), !map.detached.contains(question) {
-            open(map.id, question: question)
+            selection = map.id
+            openedQuestion = question
         } else if let owner = data.maps.first(where: { candidate in
             !candidate.detached.contains(question) && candidate.visibleQuestions.contains { $0.id == question }
         }) {
-            open(owner.id, question: question)
+            selection = owner.id
+            openedQuestion = question
         }
     }
 
@@ -344,15 +366,22 @@ final class Workspace: ObservableObject {
     }
 
     func refresh(_ id: UUID, complete: Bool = false) {
-        guard var build = data.builds.first(where: { $0.id == id }), build.step == .testing,
-              running.insert(id).inserted else { return }
+        guard var build = data.builds.first(where: { $0.id == id }), build.step == .testing else { return }
+        if complete { completionRequests.insert(id) }
+        guard running.insert(id).inserted else { return }
         Task {
             defer { running.remove(id) }
             do {
                 build = try await BuildRunner(directory: directory).refresh(build)
-                if complete && build.merged { build.step = .complete }
-                if complete && !build.merged { notice = "GitHub has not confirmed a merge for this pull request." }
+                if completionRequests.remove(id) != nil {
+                    if build.merged {
+                        build.step = .complete
+                    } else {
+                        notice = "GitHub must confirm the merge before you can complete this card."
+                    }
+                }
             } catch {
+                completionRequests.remove(id)
                 build.failure = error.localizedDescription
             }
             updateBuild(build)

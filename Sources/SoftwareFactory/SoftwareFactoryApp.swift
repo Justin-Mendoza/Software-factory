@@ -39,7 +39,6 @@ struct FactoryWindow: View {
     @EnvironmentObject private var workspace: Workspace
     @State private var projectSetup = false
     @State private var pendingBuild: UUID?
-    @State private var buildDetail: Build?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,15 +51,15 @@ struct FactoryWindow: View {
                     MapCanvas(map: map)
                         .id(map.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if workspace.showSpec {
-                        Divider()
-                        SpecPanel(map: map)
-                            .frame(width: 330)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
+                }
+                if let reviewedMap = workspace.reviewedMap {
+                    Divider()
+                    SpecPanel(map: reviewedMap, snapshot: workspace.reviewedBuild?.specification)
+                        .frame(width: 330)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
                 Divider()
-                Board(start: start, showBuild: { buildDetail = $0 })
+                Board(start: start)
                     .frame(width: 240)
             }
         }
@@ -72,23 +71,7 @@ struct FactoryWindow: View {
                 if let pendingBuild { workspace.start(map: pendingBuild) }
             }
         }
-        .sheet(item: $buildDetail) { build in
-            VStack(alignment: .leading, spacing: 18) {
-                Text(build.idea).font(.title2.bold())
-                HStack {
-                    Text("Approved specification").font(.headline)
-                    Spacer()
-                    Button("Done") { buildDetail = nil }.keyboardShortcut(.cancelAction)
-                }
-                ScrollView {
-                    Text(build.specification.markdown)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(24)
-            .frame(width: 560, height: 500)
-        }
+
     }
 
     private var toolbar: some View {

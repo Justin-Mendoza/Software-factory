@@ -50,6 +50,7 @@ struct BuildRunner {
         let spec = folder.appending(path: "SPEC.md")
         let branch = "factory/\(build.id.uuidString.lowercased())"
         let baseRef = "refs/heads/\(build.project.base)"
+        let runRef = "refs/software-factory/\(build.id.uuidString.lowercased())"
         let base = folder.appending(path: "base")
         let repo = "github.com/\(build.project.repository)"
         do {
@@ -62,14 +63,15 @@ struct BuildRunner {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try build.specification.markdown.write(to: spec, atomically: true, encoding: .utf8)
                 if !FileManager.default.fileExists(atPath: worktree.path) {
-                    _ = try await Commands.run("git", ["fetch", "origin", baseRef], in: source)
-                    let commit = try await Commands.run("git", ["rev-parse", "FETCH_HEAD"], in: source)
-                    try commit.write(to: base, atomically: true, encoding: .utf8)
                     let branches = try await Commands.run("git", ["branch", "--list", branch], in: source)
-                    let args = branches.isEmpty
-                        ? ["worktree", "add", "-b", branch, worktree.path, commit]
-                        : ["worktree", "add", worktree.path, branch]
-                    _ = try await Commands.run("git", args, in: source)
+                    if branches.isEmpty {
+                        _ = try await Commands.run("git", ["fetch", "--no-write-fetch-head", "origin", "+\(baseRef):\(runRef)"], in: source)
+                        let commit = try await Commands.run("git", ["rev-parse", runRef], in: source)
+                        try commit.write(to: base, atomically: true, encoding: .utf8)
+                        _ = try await Commands.run("git", ["worktree", "add", "-b", branch, worktree.path, commit], in: source)
+                    } else {
+                        _ = try await Commands.run("git", ["worktree", "add", worktree.path, branch], in: source)
+                    }
                 }
                 build.step = .implement
                 update(build)
@@ -79,8 +81,7 @@ struct BuildRunner {
                 guard actual == branch else { throw AppError(message: "The build working directory is on a different branch.") }
             }
             if build.step == .implement {
-                let status = try await Commands.run("codex", ["login", "status"], in: worktree)
-                guard status.localizedCaseInsensitiveContains("chatgpt") else {
+                guard try await Commands.isSignedInWithChatGPT(in: worktree) else {
                     throw AppError(message: "Sign in with ChatGPT to start Codex.")
                 }
                 let prompt = """

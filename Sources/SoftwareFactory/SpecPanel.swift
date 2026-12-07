@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SpecPanel: View {
     let map: DecisionMap
+    let snapshot: Specification?
     @EnvironmentObject private var workspace: Workspace
 
     var body: some View {
@@ -10,7 +11,7 @@ struct SpecPanel: View {
             HStack {
                 Text("Specification").font(.headline)
                 Spacer()
-                Button { workspace.showSpec = false } label: { Image(systemName: "xmark") }
+                Button { workspace.closeSpecification() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close specification")
             }
@@ -18,7 +19,7 @@ struct SpecPanel: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let draft = map.draft {
+                    if let draft = snapshot ?? map.draft {
                         specification(draft)
                     } else if workspace.aiBusy {
                         Text("Generating the specification…")
@@ -31,7 +32,7 @@ struct SpecPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
             }
-            if let draft = map.draft, !draft.approved {
+            if snapshot == nil, let draft = map.draft, !draft.approved {
                 Divider()
                 Button("Approve specification") { workspace.approve(map.id) }
                     .buttonStyle(.borderedProminent)
