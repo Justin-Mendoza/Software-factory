@@ -130,6 +130,7 @@ struct Board: View {
                 Text(stepName(build)).font(.caption)
                 if workspace.running.contains(build.id) {
                     ProgressView().controlSize(.small)
+                    Button("Cancel build") { workspace.cancelBuild(build.id) }
                 } else {
                     Button(build.failure == nil ? "Resume" : "Retry step") { workspace.run(build.id) }
                 }

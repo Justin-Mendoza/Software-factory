@@ -25,6 +25,46 @@ final class CommandTests: XCTestCase {
         await assertRejectsPush(project, in: directory)
     }
 
+    func testBuildPushPublishesOnlyTheBuildBranch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let remote = directory.appendingPathComponent("remote.git")
+        let checkout = directory.appendingPathComponent("checkout")
+
+        _ = try await Commands.run("git", ["init", "--quiet", "--bare", remote.path], in: directory)
+        _ = try await Commands.run("git", ["init", "--quiet", checkout.path], in: directory)
+        _ = try await Commands.run("git", ["config", "user.name", "Factory Test"], in: checkout)
+        _ = try await Commands.run("git", ["config", "user.email", "factory@example.invalid"], in: checkout)
+        _ = try await Commands.run("git", ["commit", "--quiet", "--allow-empty", "-m", "Build"], in: checkout)
+        _ = try await Commands.run("git", ["tag", "-a", "local-release", "-m", "Unpublished release"], in: checkout)
+        _ = try await Commands.run("git", ["config", "push.followTags", "true"], in: checkout)
+        _ = try await Commands.run("git", ["remote", "add", "origin", remote.path], in: checkout)
+
+        try await BuildRunner.pushBranch("factory/test", in: checkout)
+
+        let refs = try await Commands.run("git", ["for-each-ref", "--format=%(refname)"], in: remote)
+        XCTAssertEqual(refs, "refs/heads/factory/test")
+    }
+
+    func testLatestReviewsSupplyStatusWhenAggregateIsEmpty() throws {
+        let json = """
+        {"number":1,"url":"https://github.com/team/project/pull/1","state":"OPEN",
+         "reviewDecision":"","latestReviews":[{"state":"APPROVED"},{"state":"COMMENTED"}]}
+        """
+        var pullRequest = try Commands.decode(GitHubPullRequest.self, from: json)
+        XCTAssertEqual(pullRequest.reviewStatus, "Review approved")
+
+        pullRequest.latestReviews?.append(.init(state: "CHANGES_REQUESTED"))
+        XCTAssertEqual(pullRequest.reviewStatus, "Review requested")
+
+        pullRequest.reviewDecision = "APPROVED"
+        XCTAssertEqual(pullRequest.reviewStatus, "Review approved")
+
+        pullRequest.state = "MERGED"
+        XCTAssertEqual(pullRequest.reviewStatus, "Merged")
+    }
+
     func testTimeoutStopsCommandAndReturnsAnError() async throws {
         let directory = FileManager.default.temporaryDirectory
         let start = Date()

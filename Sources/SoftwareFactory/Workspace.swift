@@ -24,6 +24,7 @@ final class Workspace: ObservableObject {
 
     private var retryAI: (() -> Void)?
     private var aiTask: Task<Void, Never>?
+    private var buildTasks: [UUID: Task<Void, Never>] = [:]
     private var canSave = true
     private var completionRequests = Set<UUID>()
     let directory: URL
@@ -401,10 +402,17 @@ final class Workspace: ObservableObject {
     func run(_ id: UUID) {
         guard let build = data.builds.first(where: { $0.id == id }),
               build.step != .testing, build.step != .complete, running.insert(id).inserted else { return }
-        Task {
-            defer { running.remove(id) }
+        buildTasks[id] = Task {
+            defer {
+                buildTasks[id] = nil
+                running.remove(id)
+            }
             await BuildRunner(directory: directory).advance(build, update: updateBuild)
         }
+    }
+
+    func cancelBuild(_ id: UUID) {
+        buildTasks[id]?.cancel()
     }
 
     func refresh(_ id: UUID, complete: Bool = false) {

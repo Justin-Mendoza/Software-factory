@@ -57,6 +57,12 @@ struct BuildRunner {
         try await verifyPushDestination(project, in: repository)
     }
 
+    static func pushBranch(_ branch: String, in worktree: URL) async throws {
+        _ = try await Commands.run("git", [
+            "push", "--no-follow-tags", "--recurse-submodules=no", "origin", "HEAD:refs/heads/\(branch)"
+        ], in: worktree)
+    }
+
     @MainActor
     func advance(_ original: Build, update: (Build) -> Void) async {
         var build = original
@@ -132,7 +138,7 @@ struct BuildRunner {
                     throw AppError(message: "The GitHub repository changed. Check the project configuration.")
                 }
                 try await Self.verifyPushDestination(build.project, in: worktree)
-                _ = try await Commands.run("git", ["push", "origin", "HEAD:refs/heads/\(branch)"], in: worktree)
+                try await Self.pushBranch(branch, in: worktree)
                 build.step = .pullRequest
                 update(build)
             }
@@ -178,13 +184,7 @@ struct BuildRunner {
         build.number = pullRequest.number
         build.url = pullRequest.url
         build.merged = pullRequest.state == "MERGED"
-        switch pullRequest.reviewDecision {
-        case "CHANGES_REQUESTED": build.review = "Review requested"
-        case "APPROVED": build.review = "Review approved"
-        default: build.review = "Awaiting review"
-        }
-        if pullRequest.state == "CLOSED" { build.review = "Pull request closed" }
-        if build.merged { build.review = "Merged" }
+        build.review = pullRequest.reviewStatus
         build.checks = (pullRequest.statusCheckRollup ?? []).map(\.display)
     }
 }

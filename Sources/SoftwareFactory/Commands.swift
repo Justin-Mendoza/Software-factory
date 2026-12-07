@@ -229,10 +229,30 @@ struct GitHubPullRequest: Decodable {
         }
     }
 
-    static let fields = "number,url,state,reviewDecision,statusCheckRollup"
+    struct Review: Decodable {
+        var state: String
+    }
+
+    static let fields = "number,url,state,reviewDecision,latestReviews,statusCheckRollup"
     var number: Int
     var url: URL
     var state: String
     var reviewDecision: String?
+    var latestReviews: [Review]?
     var statusCheckRollup: [Check]?
+
+    var reviewStatus: String {
+        if state == "MERGED" { return "Merged" }
+        if state == "CLOSED" { return "Pull request closed" }
+        switch reviewDecision {
+        case "CHANGES_REQUESTED": return "Review requested"
+        case "APPROVED": return "Review approved"
+        case "REVIEW_REQUIRED": return "Awaiting review"
+        default:
+            let decisions = latestReviews?.map(\.state) ?? []
+            if decisions.contains("CHANGES_REQUESTED") { return "Review requested" }
+            if decisions.contains("APPROVED") { return "Review approved" }
+            return "Awaiting review"
+        }
+    }
 }
