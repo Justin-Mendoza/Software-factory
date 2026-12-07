@@ -1,0 +1,361 @@
+import FactoryCore
+import SwiftUI
+
+struct WorkspaceData: Codable {
+    var maps = [DecisionMap()]
+    var builds: [Build] = []
+    var project: Project?
+}
+
+// The maps share question IDs. A detached branch has one editable copy of its answers.
+@MainActor
+final class Workspace: ObservableObject {
+    @Published private(set) var data = WorkspaceData()
+    @Published var selection: UUID?
+    @Published var openedQuestion: UUID?
+    @Published var showSpec = false
+    @Published private(set) var aiBusy = false
+    @Published private(set) var running = Set<UUID>()
+    @Published var notice: String?
+    @Published var storageError: String?
+    @Published private(set) var signedIn = false
+    @Published private(set) var signingIn = false
+
+    private var retryAI: (() -> Void)?
+    private var canSave = true
+    let directory: URL
+
+    init() {
+        directory = URL.applicationSupportDirectory.appending(path: "Software Factory", directoryHint: .isDirectory)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appending(path: "workspace.json")
+            if FileManager.default.fileExists(atPath: file.path) {
+                data = try JSONDecoder().decode(WorkspaceData.self, from: Data(contentsOf: file))
+            }
+        } catch {
+            canSave = false
+            storageError = "Cannot open the saved workspace. \(error.localizedDescription)"
+        }
+        selection = data.maps.first?.id
+    }
+
+    var current: DecisionMap? { data.maps.first { $0.id == selection } }
+    var hasRetry: Bool { retryAI != nil }
+
+    func save() {
+        guard canSave else { return }
+        do {
+            let contents = try JSONEncoder().encode(data)
+            try contents.write(to: directory.appending(path: "workspace.json"), options: .atomic)
+            storageError = nil
+        } catch {
+            storageError = "Cannot save the workspace. \(error.localizedDescription)"
+        }
+    }
+
+    func open(_ id: UUID, specification: Bool = false, question: UUID? = nil) {
+        selection = id
+        openedQuestion = question
+        showSpec = specification
+    }
+
+    func newMap() {
+        let map = DecisionMap()
+        data.maps.append(map)
+        open(map.id)
+        save()
+    }
+
+    func placeRoot(on id: UUID, x: Double, y: Double) {
+        guard let index = index(of: id), data.maps[index].idea.isEmpty else { return }
+        data.maps[index].rootX = x
+        data.maps[index].rootY = y
+        save()
+    }
+
+    func changeIdea(on id: UUID, to idea: String) {
+        let title = idea.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = index(of: id), data.maps[index].idea.isEmpty, !title.isEmpty else { return }
+        data.maps[index].idea = title
+        save()
+        mainQuestions(for: id)
+    }
+
+    private func index(of id: UUID) -> Int? { data.maps.firstIndex { $0.id == id } }
+
+    func closeNotice() {
+        retryAI = nil
+        notice = nil
+    }
+
+    func retryRequest() {
+        let request = retryAI
+        closeNotice()
+        request?()
+    }
+
+    func refreshLogin() async {
+        do {
+            let status = try await Commands.run("codex", ["login", "status"], in: directory)
+            signedIn = status.localizedCaseInsensitiveContains("chatgpt")
+        } catch {
+            signedIn = false
+        }
+    }
+
+    func signIn() {
+        guard !signingIn else { return }
+        signingIn = true
+        Task {
+            defer { signingIn = false }
+            do {
+                _ = try await Commands.run("codex", ["login"], in: directory)
+                await refreshLogin()
+                if !signedIn { notice = "Sign in with ChatGPT to use Codex." }
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func ask<T: Decodable>(_ type: T.Type, prompt: String) async throws -> T {
+        let output = directory.appending(path: "answer-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let status = try await Commands.run("codex", ["login", "status"], in: directory)
+        guard status.localizedCaseInsensitiveContains("chatgpt") else {
+            throw AppError(message: "Sign in with ChatGPT to use Codex.")
+        }
+        _ = try await Commands.run(
+            "codex", ["exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
+                      "--output-last-message", output.path, "-"], in: directory,
+            input: "Return only a JSON object or array as requested. Do not use markdown fences. Do not edit files.\n" + prompt
+        )
+        do {
+            return try JSONDecoder().decode(type, from: Data(contentsOf: output))
+        } catch {
+            throw AppError(message: "Codex returned a response the app could not read.")
+        }
+    }
+
+    private func request(retry: @escaping () -> Void, action: @escaping () async throws -> Void) {
+        guard !aiBusy else { return }
+        aiBusy = true
+        closeNotice()
+        Task {
+            defer { aiBusy = false }
+            do {
+                try await action()
+            } catch {
+                await refreshLogin()
+                notice = error.localizedDescription
+                retryAI = retry
+            }
+        }
+    }
+
+    private let questionShape = """
+    Each question must have title and reason strings, a choices array of strings, and a required boolean.
+    Mark only questions the developer must answer before drafting as required. Explain why each matters.
+    """
+
+    func mainQuestions(for id: UUID) {
+        guard let index = index(of: id), data.maps[index].questions.isEmpty else { return }
+        let idea = data.maps[index].idea
+        request(retry: { [weak self] in self?.mainQuestions(for: id) }) {
+            let questions = try await self.ask(
+                [AIQuestion].self, prompt: "Generate three to five main questions for this idea. \(self.questionShape)\nIdea: \(idea)"
+            )
+            guard !questions.isEmpty else { throw AppError(message: "Codex did not return any main questions.") }
+            self.data.maps[index].questions = questions.map { $0.question() }
+            self.save()
+        }
+    }
+
+    func answer(_ question: Question, with value: String, in id: UUID) {
+        let answer = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !aiBusy, !answer.isEmpty,
+              let index = index(of: id),
+              let source = data.maps[index].questions.firstIndex(where: { $0.id == question.id }),
+              data.maps[index].questions[source].answer != answer else { return }
+
+        let affected = affectedDrafts(for: question.id)
+        for map in data.maps.indices {
+            guard let position = data.maps[map].questions.firstIndex(where: { $0.id == question.id }) else { continue }
+            data.maps[map].questions[position].answer = answer
+            if affected.contains(data.maps[map].id) { data.maps[map].draft = nil }
+        }
+        save()
+        if question.exploredAnswers.contains(answer) {
+            reviseDrafts(affected)
+        } else {
+            followUp(on: question.id, answer: answer, in: id, revise: affected)
+        }
+    }
+
+    private func affectedDrafts(for question: UUID) -> [UUID] {
+        data.maps.filter { map in
+            map.draft != nil && map.activeQuestions.contains { $0.id == question }
+        }.map(\.id)
+    }
+
+    private func followUp(on question: UUID, answer: String, in id: UUID, revise: [UUID]) {
+        guard let map = data.maps.first(where: { $0.id == id }),
+              let node = map.questions.first(where: { $0.id == question }), node.answer == answer else { return }
+        request(retry: { [weak self] in self?.followUp(on: question, answer: answer, in: id, revise: revise) }) {
+            let prompt = """
+            Generate zero to two useful follow-up questions as a JSON array.
+            Return [] if this decision needs no follow-up. Avoid repeating existing questions.
+            \(self.questionShape)
+            Idea: \(map.idea)
+            Question: \(node.title)
+            Answer: \(answer)
+            Existing questions: \(map.activeQuestions.map(\.title).joined(separator: " | "))
+            """
+            let response = try await self.ask([AIQuestion].self, prompt: prompt)
+            let children = response.map { $0.question(parent: question, answer: answer) }
+            withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
+                for map in self.data.maps.indices {
+                    guard let position = self.data.maps[map].questions.firstIndex(where: { $0.id == question }) else { continue }
+                    self.data.maps[map].questions[position].exploredAnswers.append(answer)
+                    self.data.maps[map].questions.append(contentsOf: children)
+                }
+            }
+            self.save()
+            try await self.generateDrafts(revise)
+        }
+    }
+
+    func draft(for id: UUID) {
+        guard current?.id == id else { return }
+        showSpec = true
+        reviseDrafts([id])
+    }
+
+    private func reviseDrafts(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        request(retry: { [weak self] in self?.reviseDrafts(ids) }) {
+            try await self.generateDrafts(ids)
+        }
+    }
+
+    private func generateDrafts(_ ids: [UUID]) async throws {
+        for id in ids {
+            guard let index = index(of: id), data.maps[index].canDraft, data.maps[index].draft == nil else { continue }
+            let map = data.maps[index]
+            let context = String(decoding: try JSONEncoder().encode(map.activeQuestions), as: UTF8.self)
+            let prompt = """
+            Draft a specification for this idea: \(map.idea)
+            Use only these decisions on active paths: \(context)
+            Return an object with purpose (string), requirements (array of objects with text and questions,
+            an array of related question UUIDs), checks (array of strings), and proposals (array of objects
+            with question UUID, answer string and important boolean).
+            Include one proposal per unanswered question and none for answered questions.
+            Mark it important if it affects access, data, cost, or core behavior.
+            """
+            let result = try await ask(AIDraft.self, prompt: prompt)
+            data.maps[index].draft = try result.specification(for: map.activeQuestions)
+            save()
+        }
+    }
+
+    func confirm(_ question: UUID, in id: UUID) {
+        guard let map = index(of: id),
+              let proposal = data.maps[map].draft?.proposals.firstIndex(where: { $0.question == question }) else { return }
+        data.maps[map].draft?.proposals[proposal].confirmed = true
+        save()
+    }
+
+    func approve(_ id: UUID) {
+        guard !aiBusy, let index = index(of: id), data.maps[index].canDraft,
+              data.maps[index].draft?.canApprove == true else { return }
+        data.maps[index].draft?.approved = true
+        save()
+    }
+
+    func detach(_ question: Question, from id: UUID) {
+        guard !aiBusy, let index = index(of: id), question.parent != nil,
+              question.id != data.maps[index].rootQuestion,
+              !data.maps[index].detached.contains(question.id) else { return }
+        let ids = Set(descendants(of: question.id, in: data.maps[index].questions))
+        var map = DecisionMap()
+        map.idea = question.title
+        map.rootQuestion = question.id
+        map.questions = data.maps[index].questions.filter { ids.contains($0.id) }
+        map.detached = data.maps[index].detached.intersection(ids)
+        data.maps[index].detached.insert(question.id)
+        data.maps.append(map)
+        openedQuestion = nil
+        save()
+    }
+
+    private func descendants(of id: UUID, in questions: [Question]) -> [UUID] {
+        [id] + questions.filter { $0.parent == id }.flatMap { descendants(of: $0.id, in: questions) }
+    }
+
+    func followLink(_ question: UUID) {
+        if let map = data.maps.first(where: { $0.rootQuestion == question }) { open(map.id) }
+    }
+
+    func returnToParent(of question: UUID) {
+        if let map = data.maps.first(where: { $0.detached.contains(question) && $0.visibleQuestions.contains { $0.id == question } }) {
+            open(map.id, question: question)
+        }
+    }
+
+    func reveal(_ question: UUID, in map: DecisionMap) {
+        if map.visibleQuestions.contains(where: { $0.id == question }), !map.detached.contains(question) {
+            open(map.id, question: question)
+        } else if let owner = data.maps.first(where: { candidate in
+            !candidate.detached.contains(question) && candidate.visibleQuestions.contains { $0.id == question }
+        }) {
+            open(owner.id, question: question)
+        }
+    }
+
+    func setProject(_ project: Project) {
+        data.project = project
+        save()
+    }
+
+    func start(map id: UUID) {
+        guard let map = data.maps.first(where: { $0.id == id }),
+              let spec = map.draft, spec.approved, let project = data.project,
+              !data.builds.contains(where: { $0.specification.id == spec.id }) else { return }
+        let build = Build(map: id, idea: map.idea, specification: spec, project: project)
+        data.builds.append(build)
+        save()
+        run(build.id)
+    }
+
+    func updateBuild(_ build: Build) {
+        guard let index = data.builds.firstIndex(where: { $0.id == build.id }) else { return }
+        data.builds[index] = build
+        save()
+    }
+
+    func run(_ id: UUID) {
+        guard let build = data.builds.first(where: { $0.id == id }),
+              build.step != .testing, build.step != .complete, running.insert(id).inserted else { return }
+        Task {
+            defer { running.remove(id) }
+            await BuildRunner(directory: directory).advance(build, update: updateBuild)
+        }
+    }
+
+    func refresh(_ id: UUID, complete: Bool = false) {
+        guard var build = data.builds.first(where: { $0.id == id }), build.step == .testing,
+              running.insert(id).inserted else { return }
+        Task {
+            defer { running.remove(id) }
+            do {
+                build = try await BuildRunner(directory: directory).refresh(build)
+                if complete && build.merged { build.step = .complete }
+                if complete && !build.merged { notice = "GitHub has not confirmed a merge for this pull request." }
+            } catch {
+                build.failure = error.localizedDescription
+            }
+            updateBuild(build)
+        }
+    }
+}
