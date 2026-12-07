@@ -32,14 +32,16 @@ final class FactoryAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum FactoryColor {
-    static let canvas = Color(red: 0.98, green: 0.97, blue: 0.94)
-    static let paper = Color(red: 1, green: 0.995, blue: 0.978)
+    static let canvas = Color(red: 0.988, green: 0.974, blue: 0.949)
+    static let paper = Color(red: 1, green: 0.995, blue: 0.983)
+    static let accent = Color(red: 0.49, green: 0.35, blue: 0.69)
+    static let accentDeep = Color(red: 0.29, green: 0.19, blue: 0.47)
     static let ink = Color(red: 0.16, green: 0.15, blue: 0.17)
     static let secondary = Color(red: 0.36, green: 0.34, blue: 0.38)
     static let line = Color(red: 0.86, green: 0.83, blue: 0.80)
-    static let lavender = Color(red: 0.89, green: 0.85, blue: 0.96)
-    static let sage = Color(red: 0.85, green: 0.91, blue: 0.83)
-    static let peach = Color(red: 0.98, green: 0.87, blue: 0.80)
+    static let lavender = Color(red: 0.87, green: 0.81, blue: 0.98)
+    static let sage = Color(red: 0.81, green: 0.90, blue: 0.80)
+    static let peach = Color(red: 0.99, green: 0.85, blue: 0.77)
     static let branchFills = [lavender, sage, peach]
     static let branchLines = [
         Color(red: 0.63, green: 0.54, blue: 0.75),
@@ -78,6 +80,7 @@ struct FactoryWindow: View {
             }
         }
         .foregroundStyle(FactoryColor.ink)
+        .tint(FactoryColor.accentDeep)
         .background(FactoryColor.paper)
         .sheet(isPresented: $codexSetup) {
             CodexSettingsView(settings: workspace.codexSettings, onSave: workspace.setCodexSettings)
@@ -93,8 +96,20 @@ struct FactoryWindow: View {
 
     private var toolbar: some View {
         HStack(spacing: 14) {
-            Label("Software Factory", systemImage: "point.3.connected.trianglepath.dotted")
-                .font(.headline)
+            HStack(spacing: 9) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 31, height: 31)
+                    .background(
+                        LinearGradient(colors: [FactoryColor.accent, FactoryColor.accentDeep],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+                    .accessibilityHidden(true)
+                Text("Software Factory")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+            }
             Divider().frame(height: 18)
             Menu {
                 Button("New map") { workspace.newMap() }

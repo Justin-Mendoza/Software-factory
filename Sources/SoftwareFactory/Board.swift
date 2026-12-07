@@ -11,18 +11,26 @@ struct Board: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label("Build board", systemImage: "rectangle.split.3x1")
-                .font(.headline)
-                .padding(16)
+            HStack(spacing: 10) {
+                Image(systemName: "rectangle.split.3x1")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(FactoryColor.accentDeep)
+                    .frame(width: 31, height: 31)
+                    .background(FactoryColor.lavender.opacity(0.64), in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
+                Text("Build board")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+            }
+            .padding(16)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    section("Created specs") {
+                    section("Created specs", icon: "doc.text", color: FactoryColor.lavender) {
                         ForEach(workspace.data.maps.filter(isCreated)) { map in
                             createdCard(map)
                         }
                     }
-                    section("In progress") {
+                    section("In progress", icon: "arrow.clockwise", color: FactoryColor.peach) {
                         ForEach(workspace.data.builds.filter(isInProgress)) { build in
                             buildCard(build)
                         }
@@ -37,7 +45,7 @@ struct Board: View {
                         return true
                     } isTargeted: { progressTargeted = $0 }
 
-                    section("Testing") {
+                    section("Testing", icon: "checkmark.shield", color: FactoryColor.sage) {
                         ForEach(workspace.data.builds.filter { $0.step == .testing }) { build in
                             buildCard(build).draggable(build.id.uuidString)
                         }
@@ -67,7 +75,10 @@ struct Board: View {
                 try? await Task.sleep(for: .seconds(45))
             }
         }
-        .background(FactoryColor.paper)
+        .background {
+            LinearGradient(colors: [FactoryColor.paper, FactoryColor.canvas],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
     }
 
     private func isCreated(_ map: DecisionMap) -> Bool {
@@ -79,9 +90,18 @@ struct Board: View {
         build.step != .testing && build.step != .complete
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(.subheadline.weight(.semibold))
+    private func section<Content: View>(_ title: String, icon: String, color: Color,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(FactoryColor.ink)
+                    .frame(width: 23, height: 23)
+                    .background(color, in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold))
+            }
             content()
         }
         .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
@@ -104,7 +124,12 @@ struct Board: View {
             Button(map.idea) { workspace.open(map.id, specification: true) }.buttonStyle(.plain)
                 .font(.callout.weight(.semibold))
             Text(map.draft?.approved == true ? "Approved spec" : "Draft")
-                .font(.caption).foregroundStyle(FactoryColor.secondary)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(FactoryColor.ink)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(map.draft?.approved == true ? FactoryColor.sage : FactoryColor.lavender.opacity(0.65),
+                            in: Capsule())
         }
     }
 
@@ -167,9 +192,10 @@ struct Board: View {
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6, content: content)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(9)
-            .background(.white, in: RoundedRectangle(cornerRadius: 7))
-            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(FactoryColor.line) }
+            .padding(11)
+            .background(FactoryColor.paper, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(FactoryColor.line.opacity(0.85)) }
+            .shadow(color: FactoryColor.ink.opacity(0.065), radius: 5, x: 0, y: 2)
     }
 }
 
