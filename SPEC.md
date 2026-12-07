@@ -1,6 +1,6 @@
 # Product specification for the macOS decision map and build board
 
-**Status** — In review. Implementation is on hold.
+**Status** — Approved for implementation. The user approved version `3f8a4ab`, including the visual style.
 
 ## Purpose
 
