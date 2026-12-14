@@ -1,0 +1,28 @@
+name: macOS build and tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and test the app
+        shell: bash
+        run: |
+          run_swift() {
+            local action=$1
+            local log="$RUNNER_TEMP/swift-$action.log"
+            if swift "$action" 2>&1 | tee "$log"; then
+              return 0
+            fi
+            while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done < <(awk '/[Ee]rror:|[Ff]ailed|[Ss]ignal/{if (!seen[$0]++ && ++count <= 30) print}' "$log")
+            return 1
+          }
+          run_swift build
+          run_swift test
